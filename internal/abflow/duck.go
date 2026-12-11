@@ -32,6 +32,7 @@ type Candidate struct {
 
 type Draft struct {
 	ID              ExperimentID   `json:"id"`
+	Goal            string         `json:"goal,omitempty"`
 	Metric          string         `json:"metric"`
 	Population      string         `json:"population"`
 	MetricType      MetricType     `json:"metric_type"`
@@ -45,11 +46,14 @@ type Draft struct {
 	ObservedTable   TableName      `json:"observed_table"`
 	TargetMDE       float64        `json:"target_mde"`
 	UseCUPED        bool           `json:"use_cuped,omitempty"`
+
+	SalesGuardrail *SalesGuardrail `json:"sales_guardrail,omitempty"`
 }
 
 func (d Draft) Plan() Plan {
 	return Plan{
 		ID:              d.ID,
+		Goal:            d.Goal,
 		Metric:          d.Metric,
 		Population:      d.Population,
 		MetricType:      d.MetricType,
@@ -66,6 +70,7 @@ func (d Draft) Plan() Plan {
 		ObservedTable:   d.ObservedTable,
 		TargetMDE:       d.TargetMDE,
 		UseCUPED:        d.UseCUPED,
+		SalesGuardrail:  d.SalesGuardrail,
 	}
 }
 
@@ -100,9 +105,14 @@ func DuckQuery(database, sql string) ([]byte, error) {
 	if err := validateDB(database); err != nil {
 		return nil, err
 	}
+	return runDuck(database, sql, "-readonly")
+}
+
+func runDuck(database, sql string, options ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "duckdb", "-batch", "-bail", "-readonly", "-csv", "-header", "-init", os.DevNull, database, "-c", sql)
+	args := append([]string{"-batch", "-bail", "-csv", "-header", "-init", os.DevNull}, options...)
+	cmd := exec.CommandContext(ctx, "duckdb", append(args, database, "-c", sql)...)
 	out := limitedBuffer{limit: 512 << 20}
 	errs := limitedBuffer{limit: 1 << 20}
 	cmd.Stdout = &out
@@ -201,13 +211,13 @@ func historicalMoments(b []byte, metricType MetricType, useCUPED bool) (stats.Bi
 
 func (s Store) Candidates(d Draft) ([]Candidate, error) {
 	p := d.Plan()
-	if err := p.Validate(); err != nil {
+	if err := p.validateDesign(); err != nil {
 		return nil, err
 	}
 	if p.HistoricalEnd.After(s.NowUTC()) {
 		return nil, fmt.Errorf("historical_end is in the future")
 	}
-	if !p.Start.After(s.NowUTC()) {
+	if !p.Start.IsZero() && !p.Start.After(s.NowUTC()) {
 		return nil, fmt.Errorf("start must be in the future")
 	}
 	cs := []Candidate{}
@@ -287,6 +297,10 @@ func (s Store) Candidates(d Draft) ([]Candidate, error) {
 }
 
 func (s Store) RegisterDraft(d Draft, cs []Candidate, days DurationDays, confirm bool) (State, error) {
+	return s.registerDraft(d, cs, days, confirm, nil)
+}
+
+func (s Store) registerDraft(d Draft, cs []Candidate, days DurationDays, confirm bool, prepare func(Plan) error) (State, error) {
 	if !confirm {
 		return State{}, fmt.Errorf("plan not confirmed")
 	}
@@ -300,7 +314,7 @@ func (s Store) RegisterDraft(d Draft, cs []Candidate, days DurationDays, confirm
 			p.Look2Days = c.Days
 			p.Candidates = cs
 			p.HistoricalSHA = c.DataSHA
-			return s.Register(p)
+			return s.register(p, prepare)
 		}
 	}
 	return State{}, fmt.Errorf("select 7, 14 or 21 days")

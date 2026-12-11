@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -219,7 +220,7 @@ func TestPlanValidationBranches(t *testing.T) {
 	mutate("relative db", func(p *Plan) { p.Database = "rel.duckdb" })
 	mutate("same tables", func(p *Plan) { p.ObservedTable = p.HistoricalTable })
 	mutate("historical_end after start", func(p *Plan) { p.HistoricalEnd = p.Start })
-	mutate("non-positive target_mde", func(p *Plan) { p.TargetMDE = 0 })
+	mutate("negative target_mde", func(p *Plan) { p.TargetMDE = -1 })
 }
 
 func TestDuckHelpers(t *testing.T) {
@@ -467,6 +468,35 @@ func TestStateIntegrityAndValidation(t *testing.T) {
 	inconsistent := State{Status: StatusRegistered, Reports: []Report{{Stage: AnalysisAA, Outcome: OutcomeAAPassed}}}
 	if err := inconsistent.ValidateState(); err == nil {
 		t.Fatal("inconsistent state accepted")
+	}
+}
+
+func TestAnalyzeRetentionWithSalesGuardrail(t *testing.T) {
+	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	p := sampleDraft(now).Plan()
+	p.Groups = 2
+	p.MetricType = MetricBinary
+	p.Direction = DirectionHigher
+	p.SalesGuardrail = &SalesGuardrail{MaxDeclinePercent: 2.5}
+	d := Dataset{Groups: make([]stats.BivariateMoments, 2), IDs: make([]string, 200)}
+	for i := 0; i < 100; i++ {
+		x, y := 0.0, 0.0
+		if i < 20 {
+			x = 1
+		}
+		if i < 70 {
+			y = 1
+		}
+		d.Groups[0].Add(x, 0)
+		d.Groups[1].Add(y, 0)
+	}
+	r, err := Analyze(p, d, AnalysisLook2, now, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(r.BetterThanControl, []GroupID{1}) || r.BestGroup != nil ||
+		r.SalesGuardrail == nil || r.SalesGuardrail.MaxDeclinePercent != 2.5 {
+		t.Fatalf("retain the primary result and defer the adoption decision: %+v", r)
 	}
 }
 

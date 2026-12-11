@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -33,25 +36,13 @@ func histCUPED(n int) []byte {
 	return []byte(b.String())
 }
 
-func sampleDraft(now time.Time) abflow.Draft {
-	return abflow.Draft{
-		ID:              "test",
-		Metric:          "revenue",
-		Population:      "all assigned users",
-		MetricType:      abflow.MetricMean,
-		Direction:       abflow.DirectionHigher,
-		Groups:          3,
-		Start:           now.Add(24 * time.Hour),
-		ComparisonMode:  abflow.CompareAll,
-		Database:        "/tmp/test.duckdb",
-		HistoricalTable: "hist",
-		HistoricalEnd:   now.Add(-24 * time.Hour),
-		ObservedTable:   "observed",
-		TargetMDE:       .5,
-	}
-}
-
 func mockQuery(_ string, q string) ([]byte, error) {
+	if strings.Contains(q, "information_schema.columns") {
+		return []byte("table_schema,table_name,has_group\nmain,hist,0\nmain,observed,1\n"), nil
+	}
+	if strings.Contains(q, "epoch_us(max(cutoff_at))") {
+		return []byte("cutoff_us\n1780272000000000\n"), nil
+	}
 	useCUPED := strings.Contains(q, "pre_metric")
 	gen := hist
 	if useCUPED {
@@ -107,6 +98,7 @@ func startServer(t *testing.T, s abflow.Store) (func(obj), func() obj, func()) {
 }
 
 func TestMCPRegistrationAndTools(t *testing.T) {
+	t.Setenv("ABFLOW_DATABASE", "/tmp/test.duckdb")
 	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 	s := abflow.Store{Dir: t.TempDir(), Now: func() time.Time { return now }, Query: mockQuery}
 	send, recv, cleanup := startServer(t, s)
@@ -142,8 +134,8 @@ func TestMCPRegistrationAndTools(t *testing.T) {
 	}
 	send(obj{"id": 6, "method": "tools/list"})
 	listResp := recv()
-	if len(listResp["result"].(map[string]any)["tools"].([]any)) != 4 {
-		t.Fatalf("expected 4 tools, got %v", listResp)
+	if len(listResp["result"].(map[string]any)["tools"].([]any)) != 5 {
+		t.Fatalf("expected 5 tools, got %v", listResp)
 	}
 
 	// Register with CUPED
@@ -158,54 +150,88 @@ func TestMCPRegistrationAndTools(t *testing.T) {
 		t.Fatal("concurrent tool call succeeded while form pending")
 	}
 
-	d := sampleDraft(now)
-	d.UseCUPED = true
-	send(obj{"id": v["id"], "result": obj{"action": "accept", "content": d}})
-	v = recv()
-	if v["method"] != "elicitation/create" {
-		t.Fatal(v)
+	properties := func() obj {
+		t.Helper()
+		if v["method"] != "elicitation/create" {
+			t.Fatal(v)
+		}
+		return v["params"].(obj)["requestedSchema"].(obj)["properties"].(obj)
 	}
-	msg := v["params"].(map[string]any)["message"].(string)
-	for _, x := range []string{"7日:", "14日:", "21日:", "MDE=", "CUPED分散削減="} {
+	answer := func(a obj) {
+		t.Helper()
+		send(obj{"id": v["id"], "result": obj{"action": "accept", "content": a}})
+		v = recv()
+	}
+	if props := properties(); len(props) != 1 || props["goal"] == nil {
+		t.Fatal(props)
+	}
+	answer(obj{"goal": "新しい案内でユーザーの売上を増やす"})
+	props := properties()
+	if len(props) != 1 || props["metric"].(obj)["default"] != "売上（対象ユーザー1人あたり）" {
+		t.Fatal(props)
+	}
+	answer(obj{"metric": "店舗の来店率"})
+	if props := properties(); len(props) != 1 || props["metric"] == nil {
+		t.Fatal(props)
+	}
+	answer(obj{"metric": "売上（対象ユーザー1人あたり）"})
+	if props := properties(); len(props) != 1 || props["duration"] == nil {
+		t.Fatal(props)
+	}
+	msg := v["params"].(obj)["message"].(string)
+	for _, x := range []string{"7日間なら約", "14日間なら約", "21日間なら約"} {
 		if !strings.Contains(msg, x) {
 			t.Fatal(msg)
 		}
 	}
-	if _, err := s.Load("test"); !os.IsNotExist(err) {
-		t.Fatal("registered before user approval", err)
+	answer(obj{"duration": "詳細設定を変更する"})
+	answer(obj{"cuped": true})
+	answer(obj{"duration": "14日"})
+	if files, err := os.ReadDir(s.Dir); err != nil || len(files) != 0 {
+		t.Fatal("registered before user approval", files, err)
 	}
-	send(obj{"id": v["id"], "result": obj{"action": "accept", "content": obj{"days": "14", "confirm": true}}})
-	recv()
-	if st, err := s.Load("test"); err != nil || st.Plan.Look2Days != abflow.Duration14 || !st.Plan.UseCUPED {
+	answer(obj{"action": "開始日時を変更する"})
+	answer(obj{"start": "2027-01-05T09:00:00+09:00"})
+	answer(obj{"action": "この内容で登録する"})
+	result := v["result"].(obj)
+	var registered abflow.State
+	if result["isError"] != nil {
+		t.Fatal(result)
+	}
+	if err := json.Unmarshal([]byte(result["content"].([]any)[0].(obj)["text"].(string)), &registered); err != nil {
+		t.Fatal(err)
+	}
+	id := registered.Plan.ID
+	if st, err := s.Load(id); err != nil || st.Plan.Look2Days != abflow.Duration14 || !st.Plan.UseCUPED || st.Plan.TargetMDE != 0 || st.Plan.Start.Format(time.RFC3339) != "2027-01-05T00:00:00Z" {
 		t.Fatal(st, err)
 	}
 
 	// ab_status & ab_sql
-	send(obj{"id": 9, "method": "tools/call", "params": obj{"name": "ab_status", "arguments": obj{"id": "test"}}})
+	send(obj{"id": 9, "method": "tools/call", "params": obj{"name": "ab_status", "arguments": obj{"id": id}}})
 	if recv()["result"].(map[string]any)["isError"] != nil {
 		t.Fatal("ab_status failed")
 	}
-	send(obj{"id": 10, "method": "tools/call", "params": obj{"name": "ab_sql", "arguments": obj{"id": "test", "table": "users", "stage": "ab"}}})
+	send(obj{"id": 10, "method": "tools/call", "params": obj{"name": "ab_sql", "arguments": obj{"id": id, "table": "users", "stage": "ab"}}})
 	if recv()["result"].(map[string]any)["isError"] != nil {
 		t.Fatal("ab_sql failed")
 	}
 
 	// ab_next -> decline first, then confirm=false, then accept=true (runs AA)
-	send(obj{"id": 11, "method": "tools/call", "params": obj{"name": "ab_next", "arguments": obj{"id": "test"}}})
+	send(obj{"id": 11, "method": "tools/call", "params": obj{"name": "ab_next", "arguments": obj{"id": id}}})
 	v = recv()
 	send(obj{"id": v["id"], "result": obj{"action": "decline"}})
 	if !recv()["result"].(map[string]any)["isError"].(bool) {
 		t.Fatal("decline did not return error")
 	}
 
-	send(obj{"id": 12, "method": "tools/call", "params": obj{"name": "ab_next", "arguments": obj{"id": "test"}}})
+	send(obj{"id": 12, "method": "tools/call", "params": obj{"name": "ab_next", "arguments": obj{"id": id}}})
 	v = recv()
 	send(obj{"id": v["id"], "result": obj{"action": "accept", "content": obj{"confirm": false}}})
 	if !recv()["result"].(map[string]any)["isError"].(bool) {
 		t.Fatal("confirm=false did not return error")
 	}
 
-	send(obj{"id": 13, "method": "tools/call", "params": obj{"name": "ab_next", "arguments": obj{"id": "test"}}})
+	send(obj{"id": 13, "method": "tools/call", "params": obj{"name": "ab_next", "arguments": obj{"id": id}}})
 	v = recv()
 	send(obj{"id": v["id"], "result": obj{"action": "accept", "content": obj{"confirm": true}}})
 	aaResp := recv()
@@ -222,6 +248,219 @@ func TestMCPRegistrationAndTools(t *testing.T) {
 	if recv()["error"] == nil {
 		t.Fatal("unknown method succeeded")
 	}
+}
+
+func testMetricDatabase(t *testing.T) string {
+	t.Helper()
+	duckdb, err := exec.LookPath("duckdb")
+	if err != nil {
+		t.Skip("DuckDB CLI is not installed")
+	}
+	db := filepath.Join(t.TempDir(), "metric.duckdb")
+	cmd := exec.Command(duckdb, "-batch", "-bail", db, "-c", `
+CREATE TABLE hist AS
+SELECT d AS duration_days, TIMESTAMPTZ '2026-12-01T00:00:00Z' AS cutoff_at,
+       i::VARCHAR AS user_id, (i % 2)::DOUBLE AS metric
+FROM (VALUES (7), (14), (21)) AS durations(d) CROSS JOIN range(120) AS users(i);
+CREATE TABLE observed (duration_days INTEGER, cutoff_at TIMESTAMPTZ, user_id VARCHAR, metric DOUBLE, actual_group INTEGER);
+`)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("fixture: %v: %s", err, output)
+	}
+
+	return db
+}
+
+func TestMCPRetentionRegistration(t *testing.T) {
+	db := testMetricDatabase(t)
+	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	s := abflow.Store{Dir: t.TempDir(), Now: func() time.Time { return now }}
+	send, recv, cleanup := startServer(t, s)
+	defer cleanup()
+	send(obj{"id": 1, "method": "initialize", "params": obj{"capabilities": obj{"elicitation": obj{}}}})
+	recv()
+	send(obj{"method": "notifications/initialized"})
+	send(obj{"id": 2, "method": "tools/call", "params": obj{"name": "ab_register", "arguments": obj{
+		"goal": "注文履歴から同じ商品を買いやすくする", "metric": "再購入率", "database": db,
+	}}})
+	v := recv()
+	params := func() obj {
+		t.Helper()
+		if v["method"] != "elicitation/create" {
+			t.Fatal(v)
+		}
+		return v["params"].(obj)
+	}
+	properties := func() obj {
+		return params()["requestedSchema"].(obj)["properties"].(obj)
+	}
+	answer := func(content obj) {
+		t.Helper()
+		send(obj{"id": v["id"], "result": obj{"action": "accept", "content": content}})
+		v = recv()
+	}
+	if props := properties(); len(props) != 1 || props["metric"].(obj)["default"] != "継続率" {
+		t.Fatal(props)
+	}
+	answer(obj{"metric": "継続率"})
+	if props := properties(); len(props) != 2 || props["event"].(obj)["default"] != "再購入する" {
+		t.Fatal(props)
+	}
+	answer(obj{"event": "再購入する"})
+	if !strings.Contains(params()["message"].(string), "許容する売上の減少率") {
+		t.Fatal(v)
+	}
+	answer(obj{"event": "再購入する", "max_sales_decline_percent": 2.5})
+	if !strings.Contains(params()["message"].(string), "最終観測期間") {
+		t.Fatal(v)
+	}
+	answer(obj{"duration": "14日"})
+	summary := params()["message"].(string)
+	for _, want := range []string{"割付後に再購入", "14日間", "売上ガードレール", "2.5%", "別途確認"} {
+		if !strings.Contains(summary, want) {
+			t.Fatalf("summary missing %s: %s", want, summary)
+		}
+	}
+	answer(obj{"action": "この内容で登録する"})
+	result := v["result"].(obj)
+	if result["isError"] != nil {
+		t.Fatal(result)
+	}
+	var registered abflow.State
+	if err := json.Unmarshal([]byte(result["content"].([]any)[0].(obj)["text"].(string)), &registered); err != nil {
+		t.Fatal(err)
+	}
+	plan := registered.Plan
+	if plan.MetricType != abflow.MetricBinary || plan.Direction != abflow.DirectionHigher ||
+		plan.Look2Days != abflow.Duration14 || plan.SalesGuardrail == nil || plan.SalesGuardrail.MaxDeclinePercent != 2.5 {
+		t.Fatalf("unexpected retention plan: %+v", plan)
+	}
+	if _, err := s.Load(plan.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMCPAddAndReuseTeamKPI(t *testing.T) {
+	db := testMetricDatabase(t)
+	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	open := func(t *testing.T) (func(obj), func() obj) {
+		t.Helper()
+		s := abflow.Store{Dir: dir, Now: func() time.Time { return now }}
+		send, recv, cleanup := startServer(t, s)
+		t.Cleanup(cleanup)
+		send(obj{"id": 1, "method": "initialize", "params": obj{"capabilities": obj{"elicitation": obj{}}}})
+		recv()
+		send(obj{"method": "notifications/initialized"})
+		return send, recv
+	}
+	add := obj{
+		"user_description": "返品したユーザーの割合を減らしたい",
+		"name":             "返品率", "definition": "期間中に返品した対象ユーザーは1、それ以外は0",
+		"metric_type": "binary", "direction": "lower",
+	}
+
+	t.Run("one question before drafting", func(t *testing.T) {
+		send, recv := open(t)
+		question := func(id int, args obj) string {
+			t.Helper()
+			send(obj{"id": id, "method": "tools/call", "params": obj{"name": "ab_kpi_add", "arguments": args}})
+			v := recv()
+			if v["method"] != nil {
+				t.Fatal(v)
+			}
+			var result struct{ Question string }
+			if err := json.Unmarshal([]byte(v["result"].(obj)["content"].([]any)[0].(obj)["text"].(string)), &result); err != nil {
+				t.Fatal(err)
+			}
+			return result.Question
+		}
+		if q := question(2, obj{}); q != "何を測りたいですか？ たとえば「返品したユーザーの割合を減らしたい」です。" {
+			t.Fatal(q)
+		}
+		if q := question(3, obj{
+			"user_description": "返品率を見たい", "name": "返品率",
+			"definition": "期間中に返品した対象ユーザーは1、それ以外は0", "metric_type": "binary",
+		}); q != "「返品率」は、高いほど良いですか？ それとも低いほど良いですか？" {
+			t.Fatal(q)
+		}
+		if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+			t.Fatal(files, err)
+		}
+	})
+
+	t.Run("confirm before storing", func(t *testing.T) {
+		send, recv := open(t)
+		define := func(id int) obj {
+			t.Helper()
+			send(obj{"id": id, "method": "tools/call", "params": obj{"name": "ab_kpi_add", "arguments": add}})
+			v := recv()
+			if v["method"] != "elicitation/create" {
+				t.Fatal(v)
+			}
+			params := v["params"].(obj)
+			props := params["requestedSchema"].(obj)["properties"].(obj)
+			msg := params["message"].(string)
+			if len(props) != 1 || props["action"] == nil || !strings.Contains(msg, "返品率") || !strings.Contains(msg, "低いほど良い") {
+				t.Fatal(v)
+			}
+			return v
+		}
+		v := define(2)
+		send(obj{"id": v["id"], "result": obj{"action": "decline"}})
+		if recv()["result"].(obj)["isError"] == nil {
+			t.Fatal("declined KPI succeeded")
+		}
+		if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+			t.Fatal("declined KPI was persisted", files, err)
+		}
+		v = define(3)
+		send(obj{"id": v["id"], "result": obj{"action": "accept", "content": obj{"action": "この内容でKPIを保存する"}}})
+		if result := recv()["result"].(obj); result["isError"] != nil {
+			t.Fatal(result)
+		}
+		v = define(4)
+		send(obj{"id": v["id"], "result": obj{"action": "accept", "content": obj{"action": "この内容でKPIを保存する"}}})
+		if result := recv()["result"].(obj); result["isError"] != true || !strings.Contains(result["content"].([]any)[0].(obj)["text"].(string), "すでに") {
+			t.Fatal(result)
+		}
+	})
+
+	t.Run("select saved KPI in a new session", func(t *testing.T) {
+		send, recv := open(t)
+		send(obj{"id": 2, "method": "tools/call", "params": obj{"name": "ab_register", "arguments": obj{
+			"goal": "サイズ説明を明確にして返品を減らす", "metric": "返品率", "database": db,
+		}}})
+		v := recv()
+		choice := v["params"].(obj)["requestedSchema"].(obj)["properties"].(obj)["metric"].(obj)
+		if choice["default"] != "返品率" || !slices.Contains(choice["enum"].([]any), any("返品率")) {
+			t.Fatal(choice)
+		}
+		answer := func(content obj) obj {
+			t.Helper()
+			send(obj{"id": v["id"], "result": obj{"action": "accept", "content": content}})
+			v = recv()
+			return v
+		}
+		answer(obj{"metric": "返品率"})
+		answer(obj{"duration": "14日"})
+		if msg := v["params"].(obj)["message"].(string); !strings.Contains(msg, "期間中に返品した対象ユーザーは1") || !strings.Contains(msg, "低いほど良い") {
+			t.Fatal(msg)
+		}
+		result := answer(obj{"action": "この内容で登録する"})["result"].(obj)
+		if result["isError"] != nil {
+			t.Fatal(result)
+		}
+		var registered abflow.State
+		if err := json.Unmarshal([]byte(result["content"].([]any)[0].(obj)["text"].(string)), &registered); err != nil {
+			t.Fatal(err)
+		}
+		plan := registered.Plan
+		if plan.Metric != "返品率（期間中に返品した対象ユーザーは1、それ以外は0）" ||
+			plan.MetricType != abflow.MetricBinary || plan.Direction != abflow.DirectionLower || plan.SalesGuardrail != nil {
+			t.Fatalf("unexpected plan: %+v", plan)
+		}
+	})
 }
 
 func TestMCPCancellationAndProtocolErrors(t *testing.T) {
@@ -249,6 +488,67 @@ func TestMCPCancellationAndProtocolErrors(t *testing.T) {
 	send(obj{"id": v["id"], "error": obj{"code": -32000, "message": "ui failed"}})
 	if !recv()["result"].(map[string]any)["isError"].(bool) {
 		t.Fatal("elicitation error did not fail tool call")
+	}
+}
+
+func TestMCPSampleRegistration(t *testing.T) {
+	if _, err := exec.LookPath("duckdb"); err != nil {
+		t.Skip("DuckDB CLI is not installed")
+	}
+	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	s := abflow.Store{Dir: t.TempDir(), Now: func() time.Time { return now }}
+	send, recv, cleanup := startServer(t, s)
+	defer cleanup()
+	send(obj{"id": 1, "method": "initialize", "params": obj{"capabilities": obj{"elicitation": obj{}}}})
+	recv()
+	send(obj{"method": "notifications/initialized"})
+	request := func(id int) obj {
+		t.Helper()
+		send(obj{"id": id, "method": "tools/call", "params": obj{"name": "ab_register", "arguments": obj{"sample": true}}})
+		v := recv()
+		props := v["params"].(obj)["requestedSchema"].(obj)["properties"].(obj)
+		if len(props) != 1 || props["action"].(obj)["enum"].([]any)[0] != "この内容で登録する" {
+			t.Fatal(props)
+		}
+		return v
+	}
+	v := request(2)
+	send(obj{"id": v["id"], "result": obj{"action": "accept", "content": obj{"action": "いったんやめる"}}})
+	if recv()["result"].(obj)["isError"] == nil {
+		t.Fatal("cancelled sample registered")
+	}
+	if files, err := os.ReadDir(s.Dir); err != nil || len(files) != 0 {
+		t.Fatal("sample created before approval", files, err)
+	}
+
+	v = request(3)
+	send(obj{"id": v["id"], "result": obj{"action": "accept", "content": obj{"action": "この内容で登録する"}}})
+	result := recv()["result"].(obj)
+	if result["isError"] != nil {
+		t.Fatal(result)
+	}
+	var registered abflow.State
+	if err := json.Unmarshal([]byte(result["content"].([]any)[0].(obj)["text"].(string)), &registered); err != nil {
+		t.Fatal(err)
+	}
+	st, err := s.Load(registered.Plan.ID)
+	if err != nil || st.Plan.Look2Days != abflow.Duration7 || st.Plan.MetricType != abflow.MetricBinary {
+		t.Fatal(st, err)
+	}
+	for _, tt := range []struct {
+		stage abflow.SnapshotStage
+		days  int
+		want  int
+	}{{abflow.SnapshotLook1, 4, 32000}, {abflow.SnapshotLook2, 7, 56000}} {
+		q, err := abflow.SnapshotSQL(st.Plan, tt.stage, tt.days)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q = fmt.Sprintf("SELECT count(*) AS total, count(*) FILTER (WHERE actual_group <> expected_group) AS mismatches FROM (%s)", strings.TrimSuffix(q, ";"))
+		data, err := abflow.DuckQuery(st.Plan.Database, q)
+		if err != nil || strings.TrimSpace(string(data)) != fmt.Sprintf("total,mismatches\n%d,0", tt.want) {
+			t.Fatalf("%d days: %s %v", tt.days, data, err)
+		}
 	}
 }
 
