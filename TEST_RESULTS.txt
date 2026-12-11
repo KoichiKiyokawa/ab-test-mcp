@@ -1,0 +1,21 @@
+=== RUN   TestScipyReference
+--- PASS: TestScipyReference (0.00s)
+=== RUN   TestGroupWeights
+--- PASS: TestGroupWeights (0.00s)
+=== RUN   TestPlanAndWorkflow
+--- PASS: TestPlanAndWorkflow (0.12s)
+=== RUN   TestDataValidation
+--- PASS: TestDataValidation (0.00s)
+=== RUN   TestSRMStopsBeforeEffect
+--- PASS: TestSRMStopsBeforeEffect (0.00s)
+=== RUN   TestMCPRegistration
+--- PASS: TestMCPRegistration (0.02s)
+=== RUN   TestDuckDBIntegration
+    abflow_test.go:262: DuckDB CLI not installed
+--- SKIP: TestDuckDBIntegration (0.00s)
+=== RUN   TestHistoricalChangeRejected
+--- PASS: TestHistoricalChangeRejected (0.02s)
+=== RUN   TestNoElicitationNoRegistration
+--- PASS: TestNoElicitationNoRegistration (0.00s)
+PASS
+ok  	abflow	0.162s
