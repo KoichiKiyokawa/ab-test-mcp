@@ -2,38 +2,13 @@
 
 A/Bテストの計画登録・ユーザー合意・事前A/A・2回のA/B検定（CUPED対応）をローカルで制御する stdio MCP サーバーです。
 
-## 起動（Codex / Claude Code など）
+## 始め方（Codex / Claude Code など）
 
-前提: Go 1.27 以上と DuckDB CLI（`PATH` に `duckdb` があること）。
+MCP Elicitation（フォーム入力）に対応したクライアント（Codex / Claude Code など）で、このリポジトリを開いて次のように依頼してください。
 
-```sh
-CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o abflow ./cmd/abflow
-```
+> このリポジトリをビルドして、`abflow` MCP サーバーとして登録して
 
-MCP Elicitation（フォーム入力）に対応したクライアントから `abflow serve` を登録して使います。
-
-**Codex**
-
-```sh
-codex mcp add abflow -- /absolute/path/to/abflow serve
-```
-
-**Claude Code**
-
-```sh
-claude mcp add abflow -- /absolute/path/to/abflow serve
-```
-
-**TOML 設定例（`~/.codex/config.toml` など）**
-
-```toml
-[mcp_servers.abflow]
-command = "/absolute/path/to/abflow"
-args = ["serve"]
-tool_timeout_sec = 1800
-```
-
-登録後、クライアントから「A/Bテストの計画を abflow で登録して」と依頼してください。任意で [SKILL.md](SKILL.md) をスキルディレクトリに配置できます。
+登録後にクライアントを再起動し、「A/Bテストの計画を abflow で登録して」と依頼すれば使い始められます。任意で [SKILL.md](SKILL.md) をスキルディレクトリに配置できます。
 
 ## 使い方
 
@@ -58,3 +33,30 @@ tool_timeout_sec = 1800
 - `(duration_days, cutoff_at, user_id)` は一意にしてください。
 - サーバーは DuckDB を read-only で開き、固定の `SELECT` のみ実行します。
 - 状態ファイルは OS の設定ディレクトリ配下 `abflow/<id>.json` に保存されます（`-state DIR` で変更可）。
+
+<details>
+<summary>手動セットアップ</summary>
+
+前提: Go 1.27 以上と DuckDB CLI（`PATH` に `duckdb` があること）。
+
+```sh
+CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o abflow ./cmd/abflow
+```
+
+```sh
+# Codex
+codex mcp add abflow -- /absolute/path/to/abflow serve
+
+# Claude Code
+claude mcp add abflow -- /absolute/path/to/abflow serve
+```
+
+```toml
+# ~/.codex/config.toml などに直接書く場合
+[mcp_servers.abflow]
+command = "/absolute/path/to/abflow"
+args = ["serve"]
+tool_timeout_sec = 1800
+```
+
+</details>
