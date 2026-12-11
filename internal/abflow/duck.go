@@ -1,0 +1,323 @@
+package abflow
+
+import (
+	"bytes"
+	"context"
+	"encoding/csv"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"abflow/internal/stats"
+)
+
+type Candidate struct {
+	Days                   DurationDays `json:"days"`
+	FirstDay               int          `json:"first_day"`
+	HistoricalN            int          `json:"historical_n"`
+	MinExpectedN           int          `json:"min_expected_n_per_group"`
+	Mean                   float64      `json:"historical_mean"`
+	SD                     float64      `json:"historical_sd"`
+	MDE                    float64      `json:"mde_absolute"`
+	Relative               *float64     `json:"mde_relative_percent,omitempty"`
+	CUPEDVarianceReduction *float64     `json:"cuped_variance_reduction_percent,omitempty"`
+	DataSHA                string       `json:"data_sha256"`
+}
+
+type Draft struct {
+	ID              ExperimentID   `json:"id"`
+	Metric          string         `json:"metric"`
+	Population      string         `json:"population"`
+	MetricType      MetricType     `json:"metric_type"`
+	Direction       Direction      `json:"direction"`
+	Groups          int            `json:"groups"`
+	Start           time.Time      `json:"start"`
+	ComparisonMode  ComparisonMode `json:"comparison_mode"`
+	Database        string         `json:"database"`
+	HistoricalTable TableName      `json:"historical_table"`
+	HistoricalEnd   time.Time      `json:"historical_end"`
+	ObservedTable   TableName      `json:"observed_table"`
+	TargetMDE       float64        `json:"target_mde"`
+	UseCUPED        bool           `json:"use_cuped,omitempty"`
+}
+
+func (d Draft) Plan() Plan {
+	return Plan{
+		ID:              d.ID,
+		Metric:          d.Metric,
+		Population:      d.Population,
+		MetricType:      d.MetricType,
+		Direction:       d.Direction,
+		Groups:          d.Groups,
+		Start:           d.Start,
+		ComparisonMode:  d.ComparisonMode,
+		MinN:            30,
+		Look1Days:       Duration7.Look1Days(),
+		Look2Days:       Duration7,
+		Database:        d.Database,
+		HistoricalTable: d.HistoricalTable,
+		HistoricalEnd:   d.HistoricalEnd,
+		ObservedTable:   d.ObservedTable,
+		TargetMDE:       d.TargetMDE,
+		UseCUPED:        d.UseCUPED,
+	}
+}
+
+func validateDB(path string) error {
+	if !filepath.IsAbs(path) {
+		return fmt.Errorf("database must be an absolute path")
+	}
+	i, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !i.Mode().IsRegular() {
+		return fmt.Errorf("database must be a regular file")
+	}
+	return nil
+}
+
+// Fixed SELECT statements only; no SQL from model/user. DuckDB is an external executable.
+type limitedBuffer struct {
+	bytes.Buffer
+	limit int
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if len(p) > b.limit-b.Len() {
+		return 0, fmt.Errorf("DuckDB output exceeds limit")
+	}
+	return b.Buffer.Write(p)
+}
+
+func DuckQuery(database, sql string) ([]byte, error) {
+	if err := validateDB(database); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "duckdb", "-batch", "-bail", "-readonly", "-csv", "-header", "-init", os.DevNull, database, "-c", sql)
+	out := limitedBuffer{limit: 512 << 20}
+	errs := limitedBuffer{limit: 1 << 20}
+	cmd.Stdout = &out
+	cmd.Stderr = &errs
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("DuckDB query failed: %w: %s", err, strings.TrimSpace(errs.String()))
+	}
+	return out.Bytes(), nil
+}
+
+func SnapshotSQL(p Plan, stage SnapshotStage, days int) (string, error) {
+	if !stage.Valid() {
+		return "", fmt.Errorf("invalid snapshot stage %q", stage)
+	}
+	table := p.ObservedTable
+	if stage.IsHistorical() {
+		table = p.HistoricalTable
+	}
+	source, err := table.Quoted()
+	if err != nil {
+		return "", err
+	}
+	fields := "CAST(user_id AS VARCHAR) AS user_id, CAST(metric AS DOUBLE) AS metric"
+	if p.UseCUPED {
+		fields += ", CAST(pre_metric AS DOUBLE) AS pre_metric"
+	}
+	if stage.IsObserved() {
+		g, err := GroupSQL(p, StageAB)
+		if err != nil {
+			return "", err
+		}
+		fields += ", actual_group, " + g + " AS expected_group"
+	}
+	cut := p.Start.Add(time.Duration(days) * 24 * time.Hour)
+	if stage.IsHistorical() {
+		cut = p.HistoricalEnd
+	}
+	return fmt.Sprintf("SELECT %s FROM %s WHERE duration_days = %d AND cutoff_at = TIMESTAMPTZ '%s' ORDER BY user_id;", fields, source, days, cut.UTC().Format(time.RFC3339Nano)), nil
+}
+
+func (s Store) query(database, sql string) ([]byte, error) {
+	if s.Query != nil {
+		return s.Query(database, sql)
+	}
+	return DuckQuery(database, sql)
+}
+
+func historicalMoments(b []byte, metricType MetricType, useCUPED bool) (stats.BivariateMoments, error) {
+	var m stats.BivariateMoments
+	r := csv.NewReader(bytes.NewReader(b))
+	h, err := r.Read()
+	wantCols := []string{"user_id", "metric"}
+	if useCUPED {
+		wantCols = append(wantCols, "pre_metric")
+	}
+	if err != nil || len(h) != len(wantCols) {
+		return m, fmt.Errorf("historical data must have %s", strings.Join(wantCols, ","))
+	}
+	for i, col := range wantCols {
+		if h[i] != col {
+			return m, fmt.Errorf("historical data must have %s", strings.Join(wantCols, ","))
+		}
+	}
+	seen := map[UserID]bool{}
+	for {
+		v, err := r.Read()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return m, err
+		}
+		uid, err := ParseUserID(v[0])
+		if err != nil || seen[uid] {
+			return m, fmt.Errorf("empty or duplicate historical user_id")
+		}
+		seen[uid] = true
+		y, err := strconv.ParseFloat(v[1], 64)
+		if err != nil || !stats.Finite(y) || (metricType == MetricBinary && y != 0 && y != 1) {
+			return m, fmt.Errorf("invalid historical metric")
+		}
+		var x float64
+		if useCUPED {
+			x, err = strconv.ParseFloat(v[2], 64)
+			if err != nil || !stats.Finite(x) {
+				return m, fmt.Errorf("invalid historical pre_metric")
+			}
+		}
+		m.Add(y, x)
+	}
+	if m.N < 2 || !stats.Finite(m.VarianceY()) || m.VarianceY() <= 0 {
+		return m, fmt.Errorf("historical variance must be positive")
+	}
+	return m, nil
+}
+
+func (s Store) Candidates(d Draft) ([]Candidate, error) {
+	p := d.Plan()
+	if err := p.Validate(); err != nil {
+		return nil, err
+	}
+	if p.HistoricalEnd.After(s.NowUTC()) {
+		return nil, fmt.Errorf("historical_end is in the future")
+	}
+	if !p.Start.After(s.NowUTC()) {
+		return nil, fmt.Errorf("start must be in the future")
+	}
+	cs := []Candidate{}
+	for _, days := range AllDurations() {
+		q, err := SnapshotSQL(p, SnapshotPlanning, int(days))
+		if err != nil {
+			return nil, err
+		}
+		b, err := s.query(p.Database, q)
+		if err != nil {
+			return nil, err
+		}
+		m, err := historicalMoments(b, p.MetricType, p.UseCUPED)
+		if err != nil {
+			return nil, fmt.Errorf("day %d: %w", days, err)
+		}
+		// Conservative worst pair: two smallest bucket allocations.
+		w1, w2 := 1.0, 1.0
+		for g := GroupID(0); int(g) < p.Groups; g++ {
+			w := GroupWeight(g, p.Groups)
+			if w < w1 {
+				w2 = w1
+				w1 = w
+			} else if w < w2 {
+				w2 = w
+			}
+		}
+		n1, n2 := math.Floor(float64(m.N)*w1), math.Floor(float64(m.N)*w2)
+		if n1 < 2 {
+			return nil, fmt.Errorf("day %d: projected group size below 2", days)
+		}
+		varForMDE := m.VarianceY()
+		var cupedPct *float64
+		if p.UseCUPED {
+			adjVar, _, r2 := m.CUPEDVariance()
+			if !stats.Finite(adjVar) || adjVar <= 0 {
+				return nil, fmt.Errorf("day %d: CUPED-adjusted variance must be positive", days)
+			}
+			varForMDE = adjVar
+			pct := 100 * r2
+			cupedPct = &pct
+		}
+		// Two-sided normal approximation at each look, 80% marginal power; no independence assumption between looks.
+		z := math.Sqrt2 * math.Erfcinv(.025/float64(p.Pairs()))
+		zp := math.Sqrt2 * math.Erfcinv(.4)
+		mde := (z + zp) * math.Sqrt(varForMDE*(1/n1+1/n2))
+		c := Candidate{
+			Days:                   days,
+			FirstDay:               days.Look1Days(),
+			HistoricalN:            m.N,
+			MinExpectedN:           int(n1),
+			Mean:                   m.MeanY,
+			SD:                     math.Sqrt(varForMDE),
+			MDE:                    mde,
+			CUPEDVarianceReduction: cupedPct,
+			DataSHA:                Digest(b),
+		}
+		if m.MeanY != 0 {
+			rel := 100 * mde / math.Abs(m.MeanY)
+			if stats.Finite(rel) {
+				c.Relative = &rel
+			}
+		}
+		if !stats.Finite(mde) {
+			return nil, fmt.Errorf("nonfinite MDE")
+		}
+		cs = append(cs, c)
+	}
+	return cs, nil
+}
+
+func (s Store) RegisterDraft(d Draft, cs []Candidate, days DurationDays, confirm bool) (State, error) {
+	if !confirm {
+		return State{}, fmt.Errorf("plan not confirmed")
+	}
+	p := d.Plan()
+	for _, c := range cs {
+		if c.Days == days {
+			if c.MinExpectedN < 30 {
+				return State{}, fmt.Errorf("projected final group size below 30")
+			}
+			p.Look1Days = c.FirstDay
+			p.Look2Days = c.Days
+			p.Candidates = cs
+			p.HistoricalSHA = c.DataSHA
+			return s.Register(p)
+		}
+	}
+	return State{}, fmt.Errorf("select 7, 14 or 21 days")
+}
+
+func (s Store) RunDuck(id ExperimentID, stage AnalysisStage, cut time.Time) (Report, error) {
+	st, err := s.Load(id)
+	if err != nil {
+		return Report{}, err
+	}
+	days := int(st.Plan.Look2Days)
+	if stage == AnalysisLook1 {
+		days = st.Plan.Look1Days
+	}
+	q, err := SnapshotSQL(st.Plan, stage.SnapshotStage(), days)
+	if err != nil {
+		return Report{}, err
+	}
+	b, err := s.query(st.Plan.Database, q)
+	if err != nil {
+		return Report{}, err
+	}
+	if stage == AnalysisAA && Digest(b) != st.Plan.HistoricalSHA {
+		return Report{}, fmt.Errorf("historical snapshot changed since planning")
+	}
+	return s.Run(id, stage, cut, b)
+}

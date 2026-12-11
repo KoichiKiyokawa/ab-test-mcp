@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4.4.0
+
+      - uses: jdx/mise-action@v2.4.4
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test with race detector and coverage
+        run: |
+          go test -race -count=1 -coverprofile=coverage.out ./...
+          go tool cover -func=coverage.out
+
+      - name: Build static binary
+        run: CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o abflow ./cmd/abflow
+
+      - name: Smoke test sample DuckDB schema
+        run: duckdb /tmp/demo.duckdb < examples/init.sql

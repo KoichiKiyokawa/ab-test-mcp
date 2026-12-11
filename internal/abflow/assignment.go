@@ -1,0 +1,60 @@
+package abflow
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"strconv"
+)
+
+const Buckets = 10000
+
+func Bucket(salt string, id UserID) int {
+	h := sha256.Sum256([]byte(salt + ":" + string(id)))
+	v, _ := strconv.ParseUint(hex.EncodeToString(h[:])[:15], 16, 64)
+	return int(v % Buckets)
+}
+
+func GroupWithSalt(salt string, id UserID, n int) GroupID {
+	return GroupID(Bucket(salt, id) * n / Buckets)
+}
+
+func Group(salt Salt, stage AssignmentStage, id UserID, n int) (GroupID, error) {
+	if !id.Valid() {
+		return 0, fmt.Errorf("empty user_id")
+	}
+	if n < 2 || n > Buckets {
+		return 0, fmt.Errorf("groups must be 2..%d", Buckets)
+	}
+	s, err := salt.ForStage(stage)
+	if err != nil {
+		return 0, err
+	}
+	return GroupWithSalt(s, id, n), nil
+}
+
+func GroupWeight(g GroupID, n int) float64 {
+	gi := int(g)
+	ceil := func(x int) int { return (x + n - 1) / n }
+	return float64(ceil((gi+1)*Buckets)-ceil(gi*Buckets)) / Buckets
+}
+
+func GroupSQL(p Plan, stage AssignmentStage) (string, error) {
+	salt, err := p.Salt.ForStage(stage)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("((CAST('0x' || substr(sha256('%s:' || CAST(user_id AS VARCHAR)), 1, 15) AS BIGINT) %% 10000) * %d // 10000)", salt, p.Groups), nil
+}
+
+func AssignmentSQL(p Plan, table TableName, stage AssignmentStage) (string, error) {
+	source, err := table.Quoted()
+	if err != nil {
+		return "", err
+	}
+	g, err := GroupSQL(p, stage)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("SELECT CAST(user_id AS VARCHAR) AS user_id, %s AS expected_group FROM %s ORDER BY 1;", g, source), nil
+}

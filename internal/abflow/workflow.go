@@ -1,0 +1,631 @@
+package abflow
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/csv"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"abflow/internal/stats"
+)
+
+type Plan struct {
+	ID              ExperimentID   `json:"id"`
+	Metric          string         `json:"metric"`
+	Population      string         `json:"population"`
+	MetricType      MetricType     `json:"metric_type"`
+	Direction       Direction      `json:"direction"`
+	Groups          int            `json:"groups"`
+	MinN            int            `json:"min_n_per_group"`
+	Start           time.Time      `json:"start"`
+	Look1Days       int            `json:"look1_days"`
+	Look2Days       DurationDays   `json:"look2_days"`
+	Salt            Salt           `json:"salt"`
+	ComparisonMode  ComparisonMode `json:"comparison_mode"`
+	Database        string         `json:"database"`
+	HistoricalTable TableName      `json:"historical_table"`
+	HistoricalEnd   time.Time      `json:"historical_end"`
+	ObservedTable   TableName      `json:"observed_table"`
+	TargetMDE       float64        `json:"target_mde"`
+	UseCUPED        bool           `json:"use_cuped,omitempty"`
+	Candidates      []Candidate    `json:"candidates,omitempty"`
+	HistoricalSHA   string         `json:"historical_sha256,omitempty"`
+}
+
+func (p Plan) Cut(look LookNumber) time.Time {
+	d := p.Look1Days
+	if look == Look2 {
+		d = int(p.Look2Days)
+	}
+	return p.Start.Add(time.Duration(d) * 24 * time.Hour)
+}
+
+func (p Plan) Pairs() int {
+	return p.ComparisonMode.Pairs(p.Groups)
+}
+
+func (p Plan) Validate() error {
+	if !p.ID.Valid() || strings.TrimSpace(p.Metric) == "" || strings.TrimSpace(p.Population) == "" {
+		return fmt.Errorf("invalid id, metric or population")
+	}
+	if p.Groups < 2 || p.Groups > Buckets || p.MinN < 30 {
+		return fmt.Errorf("groups 2..10000; min_n_per_group >=30 required")
+	}
+	if !p.MetricType.Valid() {
+		return fmt.Errorf("metric_type: mean or binary")
+	}
+	if !p.Direction.Valid() {
+		return fmt.Errorf("direction: higher or lower")
+	}
+	if !p.ComparisonMode.Valid() {
+		return fmt.Errorf("comparison_mode: control or all")
+	}
+	if p.ComparisonMode == CompareAll && p.Groups > 200 {
+		return fmt.Errorf("all pairs limited to 200 groups; control mode supports 10000")
+	}
+	if p.Start.IsZero() || !p.Look2Days.Valid() || p.Look1Days != p.Look2Days.Look1Days() {
+		return fmt.Errorf("invalid look schedule")
+	}
+	if !filepath.IsAbs(p.Database) || !p.HistoricalTable.Valid() || !p.ObservedTable.Valid() || p.HistoricalTable == p.ObservedTable {
+		return fmt.Errorf("invalid DuckDB source")
+	}
+	if p.HistoricalEnd.IsZero() || !p.HistoricalEnd.Before(p.Start) {
+		return fmt.Errorf("historical_end must precede start")
+	}
+	if !stats.Finite(p.TargetMDE) || p.TargetMDE <= 0 {
+		return fmt.Errorf("target_mde must be positive")
+	}
+	return nil
+}
+
+func Digest(b []byte) string {
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:])
+}
+
+func PlanHash(p Plan) string {
+	b, _ := json.Marshal(p)
+	return Digest(b)
+}
+
+type Comparison struct {
+	A           GroupID `json:"a"`
+	B           GroupID `json:"b"`
+	Difference  float64 `json:"difference_b_minus_a"`
+	P           float64 `json:"p_value"`
+	Lower       float64 `json:"ci_lower"`
+	Upper       float64 `json:"ci_upper"`
+	Significant bool    `json:"significant"`
+}
+
+type CUPEDReport struct {
+	Theta             float64   `json:"theta"`
+	PooledCorrelation float64   `json:"pooled_correlation"`
+	VarianceReduction float64   `json:"variance_reduction"`
+	AdjustedMeans     []float64 `json:"adjusted_means"`
+}
+
+type Report struct {
+	Stage             AnalysisStage `json:"stage"`
+	Outcome           ReportOutcome `json:"outcome"`
+	Cutoff            time.Time     `json:"cutoff"`
+	Executed          time.Time     `json:"executed"`
+	DataSHA           string        `json:"data_sha256"`
+	Counts            []int         `json:"counts"`
+	Means             []float64     `json:"means"`
+	CUPED             *CUPEDReport  `json:"cuped,omitempty"`
+	SRMP              float64       `json:"srm_p_value"`
+	Alpha             float64       `json:"per_comparison_alpha"`
+	Comparisons       []Comparison  `json:"comparisons,omitempty"`
+	BetterThanControl []GroupID     `json:"better_than_control,omitempty"`
+	WorseThanControl  []GroupID     `json:"worse_than_control,omitempty"`
+	BestGroup         *GroupID      `json:"best_group,omitempty"`
+	Reason            string        `json:"reason,omitempty"`
+}
+
+type State struct {
+	Version  int              `json:"version"`
+	Plan     Plan             `json:"plan"`
+	PlanSHA  string           `json:"plan_sha256"`
+	Status   ExperimentStatus `json:"status"`
+	Reports  []Report         `json:"reports"`
+	FirstIDs []string         `json:"first_look_id_sha256,omitempty"`
+}
+
+type Store struct {
+	Dir   string
+	Now   func() time.Time
+	Query func(database, sql string) ([]byte, error)
+}
+
+func (s Store) NowUTC() time.Time {
+	if s.Now != nil {
+		return s.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (s Store) path(id ExperimentID) (string, error) {
+	if !id.Valid() {
+		return "", fmt.Errorf("invalid id")
+	}
+	return filepath.Join(s.Dir, string(id)+".json"), nil
+}
+
+func (s Store) lock(id ExperimentID) (func(), error) {
+	p, err := s.path(id)
+	if err != nil {
+		return nil, err
+	}
+	if err = os.MkdirAll(s.Dir, 0o700); err != nil {
+		return nil, err
+	}
+	l := p + ".lock"
+	if err = os.Mkdir(l, 0o700); err != nil {
+		return nil, fmt.Errorf("state locked or inaccessible: %w", err)
+	}
+	return func() { _ = os.Remove(l) }, nil
+}
+
+func (s Store) Load(id ExperimentID) (State, error) {
+	var st State
+	p, err := s.path(id)
+	if err != nil {
+		return st, err
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return st, err
+	}
+	if err = json.Unmarshal(b, &st); err != nil {
+		return st, err
+	}
+	if st.Version != 1 || st.Plan.ID != id || st.PlanSHA != PlanHash(st.Plan) {
+		return st, fmt.Errorf("state integrity check failed")
+	}
+	if err = st.Plan.Validate(); err != nil {
+		return st, err
+	}
+	if !st.Plan.Salt.Valid() {
+		return st, fmt.Errorf("invalid salt")
+	}
+	if err = st.ValidateState(); err != nil {
+		return st, err
+	}
+	return st, nil
+}
+
+var reportOrder = [3]AnalysisStage{AnalysisAA, AnalysisLook1, AnalysisLook2}
+
+func (st State) ValidateState() error {
+	r := st.Reports
+	n := len(r)
+	ok := false
+	switch st.Status {
+	case StatusRegistered:
+		ok = n == 0
+	case StatusAAPassed:
+		ok = n == 1 && r[0].Outcome == OutcomeAAPassed
+	case StatusAAFailed:
+		ok = n == 1 && r[0].Outcome == OutcomeAAFailed
+	case StatusLook1Done:
+		ok = n == 2 && r[0].Outcome == OutcomeAAPassed && r[1].Outcome == OutcomeContinue && len(st.FirstIDs) > 0
+	case StatusStopped:
+		ok = n >= 2 && n <= 3 && r[0].Outcome == OutcomeAAPassed && r[n-1].Outcome == OutcomeStopped
+	case StatusComplete:
+		ok = n == 3 && r[0].Outcome == OutcomeAAPassed && r[1].Outcome == OutcomeContinue && r[2].Outcome == OutcomeComplete
+	}
+	if !ok {
+		return fmt.Errorf("inconsistent state")
+	}
+	for i, v := range r {
+		if v.Stage != reportOrder[i] {
+			return fmt.Errorf("invalid report order")
+		}
+	}
+	return nil
+}
+
+func (s Store) Save(st State) error {
+	p, err := s.path(st.Plan.ID)
+	if err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(s.Dir, ".state-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err = f.Write(b); err != nil {
+		f.Close()
+		return err
+	}
+	if err = f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err = f.Close(); err != nil {
+		return err
+	}
+	if err = os.Rename(f.Name(), p); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (s Store) Register(p Plan) (State, error) {
+	var st State
+	if err := p.Validate(); err != nil {
+		return st, err
+	}
+	if len(p.Candidates) != 3 || p.HistoricalSHA == "" {
+		return st, fmt.Errorf("MDE candidates and selected snapshot required")
+	}
+	if !p.Start.After(s.NowUTC()) {
+		return st, fmt.Errorf("start must be in the future")
+	}
+	unlock, err := s.lock(p.ID)
+	if err != nil {
+		return st, err
+	}
+	defer unlock()
+	path, _ := s.path(p.ID)
+	if _, err = os.Stat(path); !os.IsNotExist(err) {
+		return st, fmt.Errorf("experiment already exists or inaccessible")
+	}
+	salt, err := NewSalt()
+	if err != nil {
+		return st, err
+	}
+	p.Salt = salt
+	p.Start = p.Start.UTC()
+	st = State{
+		Version: 1,
+		Plan:    p,
+		PlanSHA: PlanHash(p),
+		Status:  StatusRegistered,
+		Reports: []Report{},
+	}
+	return st, s.Save(st)
+}
+
+func (st State) Next(now time.Time) (AnalysisStage, time.Time, error) {
+	p := st.Plan
+	switch st.Status {
+	case StatusRegistered:
+		if !now.Before(p.Start) {
+			return "", time.Time{}, fmt.Errorf("AA must finish before experiment start")
+		}
+		return AnalysisAA, p.HistoricalEnd, nil
+	case StatusAAPassed:
+		if now.Before(p.Cut(Look1)) {
+			return "", time.Time{}, fmt.Errorf("look1 not yet allowed: %s", p.Cut(Look1).Format(time.RFC3339))
+		}
+		if !now.Before(p.Cut(Look2)) {
+			return "", time.Time{}, fmt.Errorf("look1 window missed; cannot backfill after look2 cutoff")
+		}
+		return AnalysisLook1, p.Cut(Look1), nil
+	case StatusLook1Done:
+		if now.Before(p.Cut(Look2)) {
+			return "", time.Time{}, fmt.Errorf("look2 not yet allowed: %s", p.Cut(Look2).Format(time.RFC3339))
+		}
+		return AnalysisLook2, p.Cut(Look2), nil
+	default:
+		return "", time.Time{}, fmt.Errorf("terminal state %s", st.Status)
+	}
+}
+
+type Dataset struct {
+	Groups []stats.BivariateMoments
+	IDs    []string
+	SHA    string
+}
+
+func ReadData(b []byte, p Plan, stage AnalysisStage) (Dataset, error) {
+	if !stage.Valid() {
+		return Dataset{}, fmt.Errorf("invalid analysis stage %q", stage)
+	}
+	d := Dataset{Groups: make([]stats.BivariateMoments, p.Groups), SHA: Digest(b)}
+	if !utf8.Valid(b) {
+		return d, fmt.Errorf("CSV must be UTF-8")
+	}
+	r := csv.NewReader(bytes.NewReader(b))
+	h, err := r.Read()
+	if err != nil {
+		return d, err
+	}
+	want := []string{"user_id", "metric"}
+	preIdx := -1
+	if p.UseCUPED {
+		preIdx = len(want)
+		want = append(want, "pre_metric")
+	}
+	actualIdx := -1
+	if !stage.IsHistorical() {
+		actualIdx = len(want)
+		want = append(want, "actual_group")
+	}
+	if len(h) != len(want) && len(h) != len(want)+1 {
+		return d, fmt.Errorf("expected columns %v and optional expected_group", want)
+	}
+	for i, k := range want {
+		if h[i] != k {
+			return d, fmt.Errorf("expected columns %v", want)
+		}
+	}
+	hasExpected := len(h) > len(want)
+	if hasExpected && h[len(want)] != "expected_group" {
+		return d, fmt.Errorf("unexpected extra column")
+	}
+	salt, err := p.Salt.ForStage(stage.AssignmentStage())
+	if err != nil {
+		return d, err
+	}
+	seen := map[UserID]bool{}
+	for row := 2; ; row++ {
+		v, err := r.Read()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return d, err
+		}
+		uid, err := ParseUserID(v[0])
+		if err != nil || seen[uid] {
+			return d, fmt.Errorf("empty or duplicate user_id at row %d", row)
+		}
+		seen[uid] = true
+		g := GroupWithSalt(salt, uid, p.Groups)
+		if actualIdx >= 0 {
+			a, err := strconv.Atoi(v[actualIdx])
+			if err != nil || GroupID(a) != g {
+				return d, fmt.Errorf("actual_group differs from SHA-256 assignment at row %d", row)
+			}
+		}
+		if hasExpected {
+			x, err := strconv.Atoi(v[len(want)])
+			if err != nil || GroupID(x) != g {
+				return d, fmt.Errorf("SQL/Go assignment mismatch at row %d", row)
+			}
+		}
+		y, err := strconv.ParseFloat(v[1], 64)
+		if err != nil || !stats.Finite(y) || (p.MetricType == MetricBinary && y != 0 && y != 1) {
+			return d, fmt.Errorf("invalid metric at row %d", row)
+		}
+		var x float64
+		if preIdx >= 0 {
+			x, err = strconv.ParseFloat(v[preIdx], 64)
+			if err != nil || !stats.Finite(x) {
+				return d, fmt.Errorf("invalid pre_metric at row %d", row)
+			}
+		}
+		d.Groups[g].Add(y, x)
+		d.IDs = append(d.IDs, Digest([]byte(string(p.Salt)+":id:"+string(uid))))
+	}
+	if len(d.IDs) == 0 {
+		return d, fmt.Errorf("empty dataset")
+	}
+	sort.Strings(d.IDs)
+	return d, nil
+}
+
+func containsAll(haystack, needles []string) bool {
+	i := 0
+	for _, h := range haystack {
+		if i < len(needles) && h == needles[i] {
+			i++
+		}
+	}
+	return i == len(needles)
+}
+
+func Analyze(p Plan, d Dataset, stage AnalysisStage, cut, now time.Time) (Report, error) {
+	if !stage.Valid() {
+		return Report{}, fmt.Errorf("invalid analysis stage %q", stage)
+	}
+	r := Report{
+		Stage:    stage,
+		Cutoff:   cut,
+		Executed: now,
+		DataSHA:  d.SHA,
+		Alpha:    .025 / float64(p.Pairs()),
+	}
+	if stage == AnalysisAA {
+		r.Alpha = .05 / float64(p.Pairs())
+	}
+	total := len(d.IDs)
+	chi := 0.0
+	for i, m := range d.Groups {
+		r.Counts = append(r.Counts, m.N)
+		r.Means = append(r.Means, m.MeanY)
+		expected := float64(total) * GroupWeight(GroupID(i), p.Groups)
+		if expected < 5 {
+			return r, fmt.Errorf("SRM requires expected count >=5 for every group")
+		}
+		delta := float64(m.N) - expected
+		chi += delta * delta / expected
+		if !stats.Finite(m.MeanY) || !stats.Finite(m.M2Y) {
+			return r, fmt.Errorf("metric moments overflow")
+		}
+	}
+	var err error
+	r.SRMP, err = stats.GammaQ(float64(p.Groups-1)/2, chi/2)
+	if err != nil {
+		return r, err
+	}
+	if r.SRMP < .001 {
+		r.Outcome = OutcomeStopped
+		if stage == AnalysisAA {
+			r.Outcome = OutcomeAAFailed
+		}
+		r.Reason = "SRM p < 0.001; no effect test performed"
+		r.Means = nil
+		return r, nil
+	}
+	for _, m := range d.Groups {
+		if m.N < p.MinN {
+			return r, fmt.Errorf("minimum sample size not reached; no effect test performed")
+		}
+		if p.MetricType == MetricBinary && (m.Ones < 10 || m.N-m.Ones < 10) {
+			return r, fmt.Errorf("binary metric requires >=10 events and non-events per group")
+		}
+	}
+
+	testMoments := make([]stats.Moments, p.Groups)
+	if p.UseCUPED {
+		cuped, err := stats.ApplyCUPED(d.Groups)
+		if err != nil {
+			return r, err
+		}
+		testMoments = cuped.Adjusted
+		adjMeans := make([]float64, p.Groups)
+		for i, m := range cuped.Adjusted {
+			adjMeans[i] = m.Mean
+		}
+		r.CUPED = &CUPEDReport{
+			Theta:             cuped.Theta,
+			PooledCorrelation: cuped.PooledCorrelation,
+			VarianceReduction: cuped.VarianceReduction,
+			AdjustedMeans:     adjMeans,
+		}
+	} else {
+		for i, m := range d.Groups {
+			testMoments[i] = m.Univariate()
+		}
+	}
+
+	wins := make([]int, p.Groups)
+	anySig := false
+	for i := 0; i < p.Groups-1; i++ {
+		if p.ComparisonMode == CompareControl && i > 0 {
+			break
+		}
+		for j := i + 1; j < p.Groups; j++ {
+			w, err := stats.Welch(testMoments[i], testMoments[j], r.Alpha)
+			if err != nil {
+				return r, err
+			}
+			c := Comparison{
+				A:           GroupID(i),
+				B:           GroupID(j),
+				Difference:  w.Difference,
+				P:           w.P,
+				Lower:       w.Lower,
+				Upper:       w.Upper,
+				Significant: w.Significant,
+			}
+			r.Comparisons = append(r.Comparisons, c)
+			if c.Significant {
+				anySig = true
+				if p.Direction.IsBetter(c.Difference) {
+					wins[j]++
+					if i == 0 {
+						r.BetterThanControl = append(r.BetterThanControl, GroupID(j))
+					}
+				} else {
+					wins[i]++
+					if i == 0 {
+						r.WorseThanControl = append(r.WorseThanControl, GroupID(j))
+					}
+				}
+			}
+		}
+	}
+	if stage == AnalysisAA {
+		r.Outcome = OutcomeAAPassed
+		if anySig {
+			r.Outcome = OutcomeAAFailed
+			r.Reason = "historical A/A detected a difference; no reseeding"
+		}
+		r.BetterThanControl = nil
+		r.WorseThanControl = nil
+		return r, nil
+	}
+	if stage == AnalysisLook2 && (p.ComparisonMode == CompareAll || p.Groups == 2) {
+		for i, n := range wins {
+			if n == p.Groups-1 {
+				v := GroupID(i)
+				r.BestGroup = &v
+			}
+		}
+	}
+	r.Outcome = OutcomeContinue
+	if stage == AnalysisLook2 {
+		r.Outcome = OutcomeComplete
+	}
+	return r, nil
+}
+
+func (s Store) Run(id ExperimentID, stage AnalysisStage, cut time.Time, b []byte) (Report, error) {
+	var r Report
+	unlock, err := s.lock(id)
+	if err != nil {
+		return r, err
+	}
+	defer unlock()
+	st, err := s.Load(id)
+	if err != nil {
+		return r, err
+	}
+	now := s.NowUTC()
+	actual, c, err := st.Next(now)
+	if err != nil {
+		return r, err
+	}
+	if stage != actual || !cut.Equal(c) {
+		return r, fmt.Errorf("stage or cutoff changed; re-confirm")
+	}
+	d, err := ReadData(b, st.Plan, stage)
+	if err != nil {
+		return r, err
+	}
+	if stage == AnalysisLook2 && !containsAll(d.IDs, st.FirstIDs) {
+		return r, fmt.Errorf("look2 must contain every look1 user")
+	}
+	r, err = Analyze(st.Plan, d, stage, cut, now)
+	if err != nil {
+		return Report{}, err
+	}
+	st.Reports = append(st.Reports, r)
+	switch r.Outcome {
+	case OutcomeContinue:
+		st.Status = StatusLook1Done
+		st.FirstIDs = d.IDs
+	case OutcomeAAPassed:
+		st.Status = StatusAAPassed
+		st.FirstIDs = nil
+	case OutcomeAAFailed:
+		st.Status = StatusAAFailed
+		st.FirstIDs = nil
+	case OutcomeStopped:
+		st.Status = StatusStopped
+		st.FirstIDs = nil
+	case OutcomeComplete:
+		st.Status = StatusComplete
+		st.FirstIDs = nil
+	}
+	if err = s.Save(st); err != nil {
+		return Report{}, err
+	}
+	return r, nil
+}
+
+func (s Store) PublicStatus(id ExperimentID) (State, error) {
+	st, err := s.Load(id)
+	st.FirstIDs = nil
+	return st, err
+}
