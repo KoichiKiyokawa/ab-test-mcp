@@ -1,0 +1,26 @@
+{
+  "name": "abflow-ec-sample",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.24.0",
+  "engines": { "node": ">=22.12.0" },
+  "scripts": {
+    "dev": "vite",
+    "check": "tsc --noEmit",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@solidjs/router": "2.0.1",
+    "@solidjs/web": "2.0.5",
+    "solid-js": "2.0.5",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@solidjs/vite-plugin": "3.0.1",
+    "@tailwindcss/vite": "^4.0.0",
+    "tailwindcss": "^4.0.0",
+    "typescript": "7.0.2",
+    "vite": "8.4.2"
+  }
+}
