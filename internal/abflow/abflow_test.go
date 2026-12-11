@@ -219,7 +219,7 @@ func TestPlanValidationBranches(t *testing.T) {
 	mutate("relative db", func(p *Plan) { p.Database = "rel.duckdb" })
 	mutate("same tables", func(p *Plan) { p.ObservedTable = p.HistoricalTable })
 	mutate("historical_end after start", func(p *Plan) { p.HistoricalEnd = p.Start })
-	mutate("non-positive target_mde", func(p *Plan) { p.TargetMDE = 0 })
+	mutate("negative target_mde", func(p *Plan) { p.TargetMDE = -1 })
 }
 
 func TestDuckHelpers(t *testing.T) {

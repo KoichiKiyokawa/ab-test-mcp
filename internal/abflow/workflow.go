@@ -21,6 +21,7 @@ import (
 
 type Plan struct {
 	ID              ExperimentID   `json:"id"`
+	Goal            string         `json:"goal,omitempty"`
 	Metric          string         `json:"metric"`
 	Population      string         `json:"population"`
 	MetricType      MetricType     `json:"metric_type"`
@@ -55,6 +56,19 @@ func (p Plan) Pairs() int {
 }
 
 func (p Plan) Validate() error {
+	if err := p.validateDesign(); err != nil {
+		return err
+	}
+	if p.Start.IsZero() || !p.Look2Days.Valid() || p.Look1Days != p.Look2Days.Look1Days() {
+		return fmt.Errorf("invalid look schedule")
+	}
+	if !p.HistoricalEnd.Before(p.Start) {
+		return fmt.Errorf("historical_end must precede start")
+	}
+	return nil
+}
+
+func (p Plan) validateDesign() error {
 	if !p.ID.Valid() || strings.TrimSpace(p.Metric) == "" || strings.TrimSpace(p.Population) == "" {
 		return fmt.Errorf("invalid id, metric or population")
 	}
@@ -73,17 +87,14 @@ func (p Plan) Validate() error {
 	if p.ComparisonMode == CompareAll && p.Groups > 200 {
 		return fmt.Errorf("all pairs limited to 200 groups; control mode supports 10000")
 	}
-	if p.Start.IsZero() || !p.Look2Days.Valid() || p.Look1Days != p.Look2Days.Look1Days() {
-		return fmt.Errorf("invalid look schedule")
-	}
 	if !filepath.IsAbs(p.Database) || !p.HistoricalTable.Valid() || !p.ObservedTable.Valid() || p.HistoricalTable == p.ObservedTable {
 		return fmt.Errorf("invalid DuckDB source")
 	}
-	if p.HistoricalEnd.IsZero() || !p.HistoricalEnd.Before(p.Start) {
-		return fmt.Errorf("historical_end must precede start")
+	if p.HistoricalEnd.IsZero() {
+		return fmt.Errorf("historical_end is required")
 	}
-	if !stats.Finite(p.TargetMDE) || p.TargetMDE <= 0 {
-		return fmt.Errorf("target_mde must be positive")
+	if !stats.Finite(p.TargetMDE) || p.TargetMDE < 0 {
+		return fmt.Errorf("target_mde must be non-negative")
 	}
 	return nil
 }
@@ -268,6 +279,10 @@ func (s Store) Save(st State) error {
 }
 
 func (s Store) Register(p Plan) (State, error) {
+	return s.register(p, nil)
+}
+
+func (s Store) register(p Plan, prepare func(Plan) error) (State, error) {
 	var st State
 	if err := p.Validate(); err != nil {
 		return st, err
@@ -293,6 +308,11 @@ func (s Store) Register(p Plan) (State, error) {
 	}
 	p.Salt = salt
 	p.Start = p.Start.UTC()
+	if prepare != nil {
+		if err = prepare(p); err != nil {
+			return st, err
+		}
+	}
 	st = State{
 		Version: 1,
 		Plan:    p,

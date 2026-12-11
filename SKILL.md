@@ -5,7 +5,8 @@ description: Plan and analyze A/B experiments using the abflow MCP server. The s
 
 When the user requests A/B experiment design or analysis, call abflow's MCP tools.
 
-- New experiment: `ab_register` without arguments. The server elicits parameters and then elicits approval of a duration after computing MDE. Do not answer the form for the user.
+- New experiment: call `ab_register`. Pass `goal`, `metric`, and `database` only when the user already provided those values. The server asks for missing information, estimates detectable effects, and elicits approval of the final plan. Do not answer the form for the user.
+- Sample experiment: call `ab_register` with `sample: true` when the user asks to try synthetic data. The server prepares the database after confirmation. Use `ab_next` to run the sample's stages when allowed.
 - Existing experiment: `ab_status` with its ID; `ab_next` with its ID runs only the next permissible step. Do not substitute a different test, run ad-hoc significance checks, create another ID to retry a failed A/A, or bypass time gates.
 - Assignment: `ab_sql` with experiment ID, prepared table name and `aa` or `ab`.
 - Prepare DuckDB tables using the documented schema and the user's agreed metric and population definitions. Include all assigned users, including users with zero outcomes. Actual A/B group must come from exposure logs, not reconstructed assignments.

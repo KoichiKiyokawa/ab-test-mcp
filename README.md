@@ -8,18 +8,30 @@ MCP Elicitation（フォーム入力）に対応したクライアント（Codex
 
 > このリポジトリをビルドして、`abflow` MCP サーバーとして登録して
 
-登録後にクライアントを再起動し、「A/Bテストの計画を abflow で登録して」と依頼すれば使い始められます。任意で [SKILL.md](SKILL.md) をスキルディレクトリに配置できます。
+登録後にクライアントを再起動してください。自分のデータを使うには「A/Bテストの計画を abflow で登録して」と依頼します。「abflow をサンプルで試したい」と依頼すると、購入率を比べる7日間の合成データの実験を、確認フォームから始められます。任意で [SKILL.md](SKILL.md) をスキルディレクトリに配置できます。
 
 ## 使い方
 
-1. `ab_register` — フォームで実験条件・DB・CUPED有無を入力し、過去7/14/21日のMDE候補から期間を選んで計画を確定します。
+1. `ab_register` で、実験の目的と測る指標を確認します。事前データから期間ごとに検出できる差の目安を表示します。期間を選び、開始日時と計画を確認してください。見つけたい差や CUPED を指定する場合は、期間を選ぶ画面から詳細設定を開いてください。
 2. `ab_next` — 実験開始前に過去データで A/A を1回実行します。
 3. `ab_sql` — 本番の割付に使う DuckDB 用 SHA-256 SQL を出力します。
 4. `ab_next` — 中間判定日（look1）・最終判定日（look2）の2回だけ累積データを分析します（全体 α=0.05、各回 0.025 を比較数で Bonferroni 配分、SRM 閾値 0.001）。
 
 ## DuckDB テーブル仕様
 
-ユーザー単位に集計した2テーブルをローカルの DuckDB ファイルに用意します（サンプル: `duckdb demo.duckdb < examples/init.sql`）。
+ユーザー単位に集計した2テーブルをローカルの DuckDB ファイルに用意します（最小サンプル: `duckdb demo.duckdb < examples/init.sql`）。
+
+DB の場所が分かっていれば、依頼にパスを添えてください。サーバーの作業ディレクトリに候補が1つなら、そのファイルを使います。`ABFLOW_DATABASE` 環境変数でファイルの絶対パスを指定することもできます。サーバーは7日・14日・21日分がそろった最新の事前データを選び、登録前に利用するテーブルと集計時刻を表示します。
+
+現実的な大量シードデータ（デフォルト 20万ユーザー・ゼロ過剰の右裾が重い売上分布・CUPED 相関・CVR テーブル付き）を作る場合は [`scripts/seed.sh`](scripts/seed.sh) を利用できます。
+
+```sh
+# 1. 過去データ (historical / historical_cvr) と空の observed テーブルを生成
+./scripts/seed.sh --out demo.duckdb --users 200000 --force
+
+# 2. ab_register 後に state JSON から look1 / look2 の観測データを投入
+./scripts/seed.sh observed --state "$HOME/Library/Application Support/abflow/<id>.json" --effects "0,0.03"
+```
 
 | 列名 | historical | observed | 型・意味 |
 | --- | --- | --- | --- |
@@ -31,7 +43,7 @@ MCP Elicitation（フォーム入力）に対応したクライアント（Codex
 | `actual_group` | 不要 | 必須 | `INTEGER`（実際の割付ログ `0`〜`N-1`） |
 
 - `(duration_days, cutoff_at, user_id)` は一意にしてください。
-- サーバーは DuckDB を read-only で開き、固定の `SELECT` のみ実行します。
+- サーバーは実データの DuckDB を読み取り専用で開きます。サンプルは同意を受けた後に状態ディレクトリ内に専用の DuckDB を作り、事前データと中間・最終判定用の合成データを保存します。サンプルの判定も計画の日時に従います。
 - 状態ファイルは OS の設定ディレクトリ配下 `abflow/<id>.json` に保存されます（`-state DIR` で変更可）。
 
 <details>
