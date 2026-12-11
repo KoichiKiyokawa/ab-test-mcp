@@ -9,6 +9,12 @@ import (
 
 const Buckets = 10000
 
+// Bucket uses SHA-256 as a deterministic salted hash for randomization.
+// SHA-256 specification: NIST FIPS 180-4, https://csrc.nist.gov/pubs/fips/180-4/upd1/final
+// Hash-based experiment assignment: Kohavi et al. (2009),
+// https://doi.org/10.1007/s10618-008-0114-1
+// Truncating to 60 bits and taking modulo 10000 are project choices;
+// uniform buckets are an approximation (2^60 is not divisible by 10000).
 func Bucket(salt string, id UserID) int {
 	h := sha256.Sum256([]byte(salt + ":" + string(id)))
 	v, _ := strconv.ParseUint(hex.EncodeToString(h[:])[:15], 16, 64)
@@ -33,6 +39,9 @@ func Group(salt Salt, stage AssignmentStage, id UserID, n int) (GroupID, error) 
 	return GroupWithSalt(s, id, n), nil
 }
 
+// GroupWeight counts integer buckets b satisfying floor(b*n/Buckets) == g.
+// Their bounds are ceil(g*Buckets/n) <= b < ceil((g+1)*Buckets/n).
+// Divide the bucket count by Buckets to obtain the nominal SRM probability.
 func GroupWeight(g GroupID, n int) float64 {
 	gi := int(g)
 	ceil := func(x int) int { return (x + n - 1) / n }

@@ -250,6 +250,13 @@ func (s Store) Candidates(d Draft) ([]Candidate, error) {
 			pct := 100 * r2
 			cupedPct = &pct
 		}
+		// MDE = (z_(1-alpha/2) + z_(1-beta))*sigma*sqrt(1/n1+1/n2).
+		// Two independent means, common variance, normal approximation:
+		// https://doi.org/10.1111/1475-5890.70005
+		// Normal quantile via erfc inverse: https://dlmf.nist.gov/7.1
+		// alpha = 0.025/P follows the two-look Bonferroni allocation in Analyze.
+		// Historical final-duration N and variance are planning estimates, not a
+		// guarantee of 80% power at the interim look or across the entire experiment.
 		// Two-sided normal approximation at each look, 80% marginal power; no independence assumption between looks.
 		z := math.Sqrt2 * math.Erfcinv(.025/float64(p.Pairs()))
 		zp := math.Sqrt2 * math.Erfcinv(.4)

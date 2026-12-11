@@ -437,6 +437,10 @@ func Analyze(p Plan, d Dataset, stage AnalysisStage, cut, now time.Time) (Report
 	if !stage.Valid() {
 		return Report{}, fmt.Errorf("invalid analysis stage %q", stage)
 	}
+	// Bonferroni (union bound): sum of per-test alpha across two looks and
+	// P planned comparisons is 2*P*(0.025/P) = 0.05, without assuming independence.
+	// The A/A checks use a separate family. Requires valid marginal p-values.
+	// https://online.stat.psu.edu/stat505/Lesson05
 	r := Report{
 		Stage:    stage,
 		Cutoff:   cut,
@@ -447,6 +451,10 @@ func Analyze(p Plan, d Dataset, stage AnalysisStage, cut, now time.Time) (Report
 	if stage == AnalysisAA {
 		r.Alpha = .05 / float64(p.Pairs())
 	}
+	// Pearson chi-square goodness-of-fit for SRM, with fixed bucket probabilities.
+	// Fabijan et al. (2019), Diagnosing Sample Ratio Mismatch:
+	// https://www.microsoft.com/en-us/research/publication/diagnosing-sample-ratio-mismatch-in-online-controlled-experiments-a-taxonomy-and-rules-of-thumb-for-practitioners/
+	// Pearson statistic and expected-count rule: https://www.itl.nist.gov/div898/handbook/eda/section3/eda35f.htm
 	total := len(d.IDs)
 	chi := 0.0
 	for i, m := range d.Groups {
@@ -463,10 +471,15 @@ func Analyze(p Plan, d Dataset, stage AnalysisStage, cut, now time.Time) (Report
 		}
 	}
 	var err error
+	// Chi-square(k-1) upper tail = Q((k-1)/2, chi/2).
+	// https://www.itl.nist.gov/div898/handbook/eda/section3/eda3666.htm
 	r.SRMP, err = stats.GammaQ(float64(p.Groups-1)/2, chi/2)
 	if err != nil {
 		return r, err
 	}
+	// 0.001 is the project's SRM threshold; it is not a universal cutoff.
+	// Microsoft documents its different threshold (0.0005):
+	// https://www.microsoft.com/en-us/research/articles/diagnosing-sample-ratio-mismatch-in-a-b-testing/
 	if r.SRMP < .001 {
 		r.Outcome = OutcomeStopped
 		if stage == AnalysisAA {
@@ -476,6 +489,8 @@ func Analyze(p Plan, d Dataset, stage AnalysisStage, cut, now time.Time) (Report
 		r.Means = nil
 		return r, nil
 	}
+	// Minimum sample and binary event counts are local screening heuristics,
+	// not a guarantee that Welch's approximation is accurate for every metric.
 	for _, m := range d.Groups {
 		if m.N < p.MinN {
 			return r, fmt.Errorf("minimum sample size not reached; no effect test performed")
@@ -545,6 +560,10 @@ func Analyze(p Plan, d Dataset, stage AnalysisStage, cut, now time.Time) (Report
 			}
 		}
 	}
+	// Historical A/A is a diagnostic for randomization/metric imbalance, not
+	// proof of equivalence or validation of the live A/B assignment path.
+	// Kohavi et al. (2009): https://doi.org/10.1007/s10618-008-0114-1
+	// No reseeding and using a separate A/A salt are local policy choices.
 	if stage == AnalysisAA {
 		r.Outcome = OutcomeAAPassed
 		if anySig {
@@ -555,6 +574,8 @@ func Analyze(p Plan, d Dataset, stage AnalysisStage, cut, now time.Time) (Report
 		r.WorseThanControl = nil
 		return r, nil
 	}
+	// Local decision rule: a unique best group must significantly beat every
+	// other group in the planned pairwise comparisons at the final look.
 	if stage == AnalysisLook2 && (p.ComparisonMode == CompareAll || p.Groups == 2) {
 		for i, n := range wins {
 			if n == p.Groups-1 {

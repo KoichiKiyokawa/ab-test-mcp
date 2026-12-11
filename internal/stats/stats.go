@@ -12,6 +12,9 @@ type Moments struct {
 	Ones int     `json:"-"`
 }
 
+// Add updates the mean and centered sum of squares using Welford's recurrence.
+// Welford (1962), Note on a Method for Calculating Corrected Sums of Squares and Products:
+// https://doi.org/10.1080/00401706.1962.10490022
 func (m *Moments) Add(x float64) {
 	m.N++
 	d := x - m.Mean
@@ -22,6 +25,8 @@ func (m *Moments) Add(x float64) {
 	}
 }
 
+// Variance returns the sample variance with Bessel's correction, M2/(n-1).
+// https://doi.org/10.1080/00401706.1962.10490022
 func (m Moments) Variance() float64 {
 	return m.M2 / float64(m.N-1)
 }
@@ -38,6 +43,8 @@ type BivariateMoments struct {
 	Ones  int
 }
 
+// Add extends Welford's centered-sum recurrence to the cross-product CXY.
+// https://doi.org/10.1080/00401706.1962.10490022
 func (m *BivariateMoments) Add(y, x float64) {
 	m.N++
 	n := float64(m.N)
@@ -64,6 +71,8 @@ func (m BivariateMoments) Univariate() Moments {
 	}
 }
 
+// VarianceY, VarianceX and Covariance divide the centered sums by n-1.
+// https://doi.org/10.1080/00401706.1962.10490022
 func (m BivariateMoments) VarianceY() float64 {
 	return m.M2Y / float64(m.N-1)
 }
@@ -78,6 +87,8 @@ func (m BivariateMoments) Covariance() float64 {
 
 // CUPEDVariance computes the single-sample CUPED-adjusted variance, theta, and R^2
 // for planning MDE from historical (y, x) pairs.
+// Deng et al. (2013), CUPED: theta = Cov(Y,X)/Var(X),
+// Var(Y-theta*X) = Var(Y)*(1-rho^2). https://doi.org/10.1145/2433396.2433413
 func (m BivariateMoments) CUPEDVariance() (variance, theta, r2 float64) {
 	if m.M2X <= 0 || m.M2Y <= 0 {
 		return m.VarianceY(), 0, 0
@@ -100,6 +111,11 @@ type CUPEDResult struct {
 
 // ApplyCUPED computes pooled within-group theta so treatment effects do not
 // bias the covariate slope, then returns CUPED-adjusted group moments.
+// CUPED adjustment: Deng et al. (2013), https://doi.org/10.1145/2433396.2433413
+// The pooled within-group slope is the common-slope regression with group intercepts:
+// https://online.stat.psu.edu/stat502/Lesson09
+// The subsequent Welch test on adjusted moments treats the estimated slope as fixed;
+// this is a plug-in approximation, not the full finite-sample ANCOVA inference.
 func ApplyCUPED(groups []BivariateMoments) (CUPEDResult, error) {
 	var totalN int
 	var sumX, sxx, syy, sxy float64
@@ -165,6 +181,12 @@ func Finite(x float64) bool   { return !math.IsNaN(x) && !math.IsInf(x, 0) }
 func Clamp(x float64) float64 { return math.Max(0, math.Min(1, x)) }
 
 // GammaQ computes the regularized upper incomplete gamma Q(a, x) via series or continued fraction.
+// NIST DLMF: series (8.7), continued fraction (8.9), numerical methods (8.25).
+// https://dlmf.nist.gov/8.7
+// https://dlmf.nist.gov/8.9
+// https://dlmf.nist.gov/8.25
+// Modified Lentz-style evaluation: https://dlmf.nist.gov/3.10
+// The branch cutoff, tolerance and iteration cap are implementation choices.
 func GammaQ(a, x float64) (float64, error) {
 	if a <= 0 || x < 0 || !Finite(a) || !Finite(x) {
 		return 0, fmt.Errorf("invalid gamma arguments")
@@ -215,6 +237,9 @@ func GammaQ(a, x float64) (float64, error) {
 	return 0, fmt.Errorf("gamma convergence failed")
 }
 
+// betaCF evaluates the incomplete beta continued fraction (DLMF 8.17(v)).
+// https://dlmf.nist.gov/8.17#v
+// Modified Lentz-style evaluation: https://dlmf.nist.gov/3.10
 func betaCF(a, b, x float64) (float64, error) {
 	const tiny = 1e-300
 	const eps = 2e-14
@@ -261,6 +286,8 @@ func betaCF(a, b, x float64) (float64, error) {
 	return 0, fmt.Errorf("beta convergence failed")
 }
 
+// betaI evaluates the regularized incomplete beta using symmetry and a continued fraction.
+// DLMF 8.17.2, 8.17.4 and 8.17.22: https://dlmf.nist.gov/8.17
 func betaI(a, b, x float64) (float64, error) {
 	if a <= 0 || b <= 0 || x < 0 || x > 1 || !Finite(a) || !Finite(b) || !Finite(x) {
 		return 0, fmt.Errorf("invalid beta arguments")
@@ -281,6 +308,10 @@ func betaI(a, b, x float64) (float64, error) {
 }
 
 // TP computes the two-sided Student's t p-value for statistic t with df degrees of freedom.
+// Student t CDF expressed using I_x(df/2, 1/2), x = df/(df+t^2):
+// https://stat.ethz.ch/R-manual/R-patched/library/stats/html/TDist.html
+// Normal-tail identity: https://dlmf.nist.gov/7.1
+// The df > 1e7 switch is a local approximation threshold, not a cited theorem.
 func TP(t, df float64) (float64, error) {
 	if math.IsInf(t, 0) {
 		return 0, nil
@@ -292,6 +323,9 @@ func TP(t, df float64) (float64, error) {
 }
 
 // TCrit computes the two-sided Student's t critical value at significance level alpha.
+// Invert the two-sided tail probability by bracketing and bisection.
+// The target quantile is t_(1-alpha/2, df):
+// https://www.itl.nist.gov/div898/software/dataplot/refman1/auxillar/diffmean.htm
 func TCrit(alpha, df float64) (float64, error) {
 	lo, hi := 0.0, 1.0
 	for {
@@ -330,6 +364,11 @@ type WelchResult struct {
 	Significant bool
 }
 
+// Welch tests independent group means using the unequal-variance standard error
+// and Welch-Satterthwaite degrees of freedom. For binary or other nonnormal
+// metrics this relies on a large-sample approximation.
+// Test: https://itl.nist.gov/div898/handbook/eda/section3/eda353.htm
+// Confidence interval: https://itl.nist.gov/div898/software/dataplot/refman1/auxillar/diffmean.htm
 func Welch(a, b Moments, alpha float64) (WelchResult, error) {
 	x, y := a.Variance()/float64(a.N), b.Variance()/float64(b.N)
 	v := x + y
