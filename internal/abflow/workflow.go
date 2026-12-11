@@ -41,6 +41,13 @@ type Plan struct {
 	UseCUPED        bool           `json:"use_cuped,omitempty"`
 	Candidates      []Candidate    `json:"candidates,omitempty"`
 	HistoricalSHA   string         `json:"historical_sha256,omitempty"`
+
+	SalesGuardrail *SalesGuardrail `json:"sales_guardrail,omitempty"`
+}
+
+// SalesGuardrail is a decision criterion reviewed separately from the primary metric.
+type SalesGuardrail struct {
+	MaxDeclinePercent float64 `json:"max_decline_percent"`
 }
 
 func (p Plan) Cut(look LookNumber) time.Time {
@@ -96,6 +103,9 @@ func (p Plan) validateDesign() error {
 	if !stats.Finite(p.TargetMDE) || p.TargetMDE < 0 {
 		return fmt.Errorf("target_mde must be non-negative")
 	}
+	if g := p.SalesGuardrail; g != nil && (!stats.Finite(g.MaxDeclinePercent) || g.MaxDeclinePercent < 0 || g.MaxDeclinePercent > 100) {
+		return fmt.Errorf("sales guardrail decline must be between 0 and 100 percent")
+	}
 	return nil
 }
 
@@ -142,6 +152,8 @@ type Report struct {
 	WorseThanControl  []GroupID     `json:"worse_than_control,omitempty"`
 	BestGroup         *GroupID      `json:"best_group,omitempty"`
 	Reason            string        `json:"reason,omitempty"`
+
+	SalesGuardrail *SalesGuardrail `json:"sales_guardrail_pending_review,omitempty"`
 }
 
 type State struct {
@@ -178,14 +190,18 @@ func (s Store) lock(id ExperimentID) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = os.MkdirAll(s.Dir, 0o700); err != nil {
+	return lockStateFile(p)
+}
+
+func lockStateFile(path string) (func(), error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	l := p + ".lock"
-	if err = os.Mkdir(l, 0o700); err != nil {
+	lock := path + ".lock"
+	if err := os.Mkdir(lock, 0o700); err != nil {
 		return nil, fmt.Errorf("state locked or inaccessible: %w", err)
 	}
-	return func() { _ = os.Remove(l) }, nil
+	return func() { _ = os.Remove(lock) }, nil
 }
 
 func (s Store) Load(id ExperimentID) (State, error) {
@@ -252,11 +268,15 @@ func (s Store) Save(st State) error {
 	if err != nil {
 		return err
 	}
-	b, err := json.MarshalIndent(st, "", "  ")
+	return saveStateFile(p, st)
+}
+
+func saveStateFile(path string, value any) error {
+	b, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(s.Dir, ".state-")
+	f, err := os.CreateTemp(filepath.Dir(path), ".state-")
 	if err != nil {
 		return err
 	}
@@ -272,7 +292,7 @@ func (s Store) Save(st State) error {
 	if err = f.Close(); err != nil {
 		return err
 	}
-	if err = os.Rename(f.Name(), p); err != nil {
+	if err = os.Rename(f.Name(), path); err != nil {
 		return err
 	}
 	return nil
@@ -596,7 +616,7 @@ func Analyze(p Plan, d Dataset, stage AnalysisStage, cut, now time.Time) (Report
 	}
 	// Local decision rule: a unique best group must significantly beat every
 	// other group in the planned pairwise comparisons at the final look.
-	if stage == AnalysisLook2 && (p.ComparisonMode == CompareAll || p.Groups == 2) {
+	if stage == AnalysisLook2 && p.SalesGuardrail == nil && (p.ComparisonMode == CompareAll || p.Groups == 2) {
 		for i, n := range wins {
 			if n == p.Groups-1 {
 				v := GroupID(i)
@@ -607,6 +627,10 @@ func Analyze(p Plan, d Dataset, stage AnalysisStage, cut, now time.Time) (Report
 	r.Outcome = OutcomeContinue
 	if stage == AnalysisLook2 {
 		r.Outcome = OutcomeComplete
+		if p.SalesGuardrail != nil {
+			r.SalesGuardrail = p.SalesGuardrail
+			r.Reason = "売上ガードレールの確認待ちです。採用前に、対象ユーザー1人あたりの売上を現行版と比較してください。"
+		}
 	}
 	return r, nil
 }

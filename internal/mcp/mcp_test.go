@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -132,8 +134,8 @@ func TestMCPRegistrationAndTools(t *testing.T) {
 	}
 	send(obj{"id": 6, "method": "tools/list"})
 	listResp := recv()
-	if len(listResp["result"].(map[string]any)["tools"].([]any)) != 4 {
-		t.Fatalf("expected 4 tools, got %v", listResp)
+	if len(listResp["result"].(map[string]any)["tools"].([]any)) != 5 {
+		t.Fatalf("expected 5 tools, got %v", listResp)
 	}
 
 	// Register with CUPED
@@ -164,10 +166,15 @@ func TestMCPRegistrationAndTools(t *testing.T) {
 		t.Fatal(props)
 	}
 	answer(obj{"goal": "新しい案内でユーザーの売上を増やす"})
-	if enum := properties()["kind"].(obj)["enum"].([]any); enum[1] != "売上や時間など、1人あたりの平均" {
-		t.Fatal(enum)
+	props := properties()
+	if len(props) != 1 || props["metric"].(obj)["default"] != "売上（対象ユーザー1人あたり）" {
+		t.Fatal(props)
 	}
-	answer(obj{"metric": "平均売上", "kind": "売上や時間など、1人あたりの平均", "direction": "高いほど良い"})
+	answer(obj{"metric": "店舗の来店率"})
+	if props := properties(); len(props) != 1 || props["metric"] == nil {
+		t.Fatal(props)
+	}
+	answer(obj{"metric": "売上（対象ユーザー1人あたり）"})
 	if props := properties(); len(props) != 1 || props["duration"] == nil {
 		t.Fatal(props)
 	}
@@ -241,6 +248,219 @@ func TestMCPRegistrationAndTools(t *testing.T) {
 	if recv()["error"] == nil {
 		t.Fatal("unknown method succeeded")
 	}
+}
+
+func testMetricDatabase(t *testing.T) string {
+	t.Helper()
+	duckdb, err := exec.LookPath("duckdb")
+	if err != nil {
+		t.Skip("DuckDB CLI is not installed")
+	}
+	db := filepath.Join(t.TempDir(), "metric.duckdb")
+	cmd := exec.Command(duckdb, "-batch", "-bail", db, "-c", `
+CREATE TABLE hist AS
+SELECT d AS duration_days, TIMESTAMPTZ '2026-12-01T00:00:00Z' AS cutoff_at,
+       i::VARCHAR AS user_id, (i % 2)::DOUBLE AS metric
+FROM (VALUES (7), (14), (21)) AS durations(d) CROSS JOIN range(120) AS users(i);
+CREATE TABLE observed (duration_days INTEGER, cutoff_at TIMESTAMPTZ, user_id VARCHAR, metric DOUBLE, actual_group INTEGER);
+`)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("fixture: %v: %s", err, output)
+	}
+
+	return db
+}
+
+func TestMCPRetentionRegistration(t *testing.T) {
+	db := testMetricDatabase(t)
+	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	s := abflow.Store{Dir: t.TempDir(), Now: func() time.Time { return now }}
+	send, recv, cleanup := startServer(t, s)
+	defer cleanup()
+	send(obj{"id": 1, "method": "initialize", "params": obj{"capabilities": obj{"elicitation": obj{}}}})
+	recv()
+	send(obj{"method": "notifications/initialized"})
+	send(obj{"id": 2, "method": "tools/call", "params": obj{"name": "ab_register", "arguments": obj{
+		"goal": "注文履歴から同じ商品を買いやすくする", "metric": "再購入率", "database": db,
+	}}})
+	v := recv()
+	params := func() obj {
+		t.Helper()
+		if v["method"] != "elicitation/create" {
+			t.Fatal(v)
+		}
+		return v["params"].(obj)
+	}
+	properties := func() obj {
+		return params()["requestedSchema"].(obj)["properties"].(obj)
+	}
+	answer := func(content obj) {
+		t.Helper()
+		send(obj{"id": v["id"], "result": obj{"action": "accept", "content": content}})
+		v = recv()
+	}
+	if props := properties(); len(props) != 1 || props["metric"].(obj)["default"] != "継続率" {
+		t.Fatal(props)
+	}
+	answer(obj{"metric": "継続率"})
+	if props := properties(); len(props) != 2 || props["event"].(obj)["default"] != "再購入する" {
+		t.Fatal(props)
+	}
+	answer(obj{"event": "再購入する"})
+	if !strings.Contains(params()["message"].(string), "許容する売上の減少率") {
+		t.Fatal(v)
+	}
+	answer(obj{"event": "再購入する", "max_sales_decline_percent": 2.5})
+	if !strings.Contains(params()["message"].(string), "最終観測期間") {
+		t.Fatal(v)
+	}
+	answer(obj{"duration": "14日"})
+	summary := params()["message"].(string)
+	for _, want := range []string{"割付後に再購入", "14日間", "売上ガードレール", "2.5%", "別途確認"} {
+		if !strings.Contains(summary, want) {
+			t.Fatalf("summary missing %s: %s", want, summary)
+		}
+	}
+	answer(obj{"action": "この内容で登録する"})
+	result := v["result"].(obj)
+	if result["isError"] != nil {
+		t.Fatal(result)
+	}
+	var registered abflow.State
+	if err := json.Unmarshal([]byte(result["content"].([]any)[0].(obj)["text"].(string)), &registered); err != nil {
+		t.Fatal(err)
+	}
+	plan := registered.Plan
+	if plan.MetricType != abflow.MetricBinary || plan.Direction != abflow.DirectionHigher ||
+		plan.Look2Days != abflow.Duration14 || plan.SalesGuardrail == nil || plan.SalesGuardrail.MaxDeclinePercent != 2.5 {
+		t.Fatalf("unexpected retention plan: %+v", plan)
+	}
+	if _, err := s.Load(plan.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMCPAddAndReuseTeamKPI(t *testing.T) {
+	db := testMetricDatabase(t)
+	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	open := func(t *testing.T) (func(obj), func() obj) {
+		t.Helper()
+		s := abflow.Store{Dir: dir, Now: func() time.Time { return now }}
+		send, recv, cleanup := startServer(t, s)
+		t.Cleanup(cleanup)
+		send(obj{"id": 1, "method": "initialize", "params": obj{"capabilities": obj{"elicitation": obj{}}}})
+		recv()
+		send(obj{"method": "notifications/initialized"})
+		return send, recv
+	}
+	add := obj{
+		"user_description": "返品したユーザーの割合を減らしたい",
+		"name":             "返品率", "definition": "期間中に返品した対象ユーザーは1、それ以外は0",
+		"metric_type": "binary", "direction": "lower",
+	}
+
+	t.Run("one question before drafting", func(t *testing.T) {
+		send, recv := open(t)
+		question := func(id int, args obj) string {
+			t.Helper()
+			send(obj{"id": id, "method": "tools/call", "params": obj{"name": "ab_kpi_add", "arguments": args}})
+			v := recv()
+			if v["method"] != nil {
+				t.Fatal(v)
+			}
+			var result struct{ Question string }
+			if err := json.Unmarshal([]byte(v["result"].(obj)["content"].([]any)[0].(obj)["text"].(string)), &result); err != nil {
+				t.Fatal(err)
+			}
+			return result.Question
+		}
+		if q := question(2, obj{}); q != "何を測りたいですか？ たとえば「返品したユーザーの割合を減らしたい」です。" {
+			t.Fatal(q)
+		}
+		if q := question(3, obj{
+			"user_description": "返品率を見たい", "name": "返品率",
+			"definition": "期間中に返品した対象ユーザーは1、それ以外は0", "metric_type": "binary",
+		}); q != "「返品率」は、高いほど良いですか？ それとも低いほど良いですか？" {
+			t.Fatal(q)
+		}
+		if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+			t.Fatal(files, err)
+		}
+	})
+
+	t.Run("confirm before storing", func(t *testing.T) {
+		send, recv := open(t)
+		define := func(id int) obj {
+			t.Helper()
+			send(obj{"id": id, "method": "tools/call", "params": obj{"name": "ab_kpi_add", "arguments": add}})
+			v := recv()
+			if v["method"] != "elicitation/create" {
+				t.Fatal(v)
+			}
+			params := v["params"].(obj)
+			props := params["requestedSchema"].(obj)["properties"].(obj)
+			msg := params["message"].(string)
+			if len(props) != 1 || props["action"] == nil || !strings.Contains(msg, "返品率") || !strings.Contains(msg, "低いほど良い") {
+				t.Fatal(v)
+			}
+			return v
+		}
+		v := define(2)
+		send(obj{"id": v["id"], "result": obj{"action": "decline"}})
+		if recv()["result"].(obj)["isError"] == nil {
+			t.Fatal("declined KPI succeeded")
+		}
+		if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+			t.Fatal("declined KPI was persisted", files, err)
+		}
+		v = define(3)
+		send(obj{"id": v["id"], "result": obj{"action": "accept", "content": obj{"action": "この内容でKPIを保存する"}}})
+		if result := recv()["result"].(obj); result["isError"] != nil {
+			t.Fatal(result)
+		}
+		v = define(4)
+		send(obj{"id": v["id"], "result": obj{"action": "accept", "content": obj{"action": "この内容でKPIを保存する"}}})
+		if result := recv()["result"].(obj); result["isError"] != true || !strings.Contains(result["content"].([]any)[0].(obj)["text"].(string), "すでに") {
+			t.Fatal(result)
+		}
+	})
+
+	t.Run("select saved KPI in a new session", func(t *testing.T) {
+		send, recv := open(t)
+		send(obj{"id": 2, "method": "tools/call", "params": obj{"name": "ab_register", "arguments": obj{
+			"goal": "サイズ説明を明確にして返品を減らす", "metric": "返品率", "database": db,
+		}}})
+		v := recv()
+		choice := v["params"].(obj)["requestedSchema"].(obj)["properties"].(obj)["metric"].(obj)
+		if choice["default"] != "返品率" || !slices.Contains(choice["enum"].([]any), any("返品率")) {
+			t.Fatal(choice)
+		}
+		answer := func(content obj) obj {
+			t.Helper()
+			send(obj{"id": v["id"], "result": obj{"action": "accept", "content": content}})
+			v = recv()
+			return v
+		}
+		answer(obj{"metric": "返品率"})
+		answer(obj{"duration": "14日"})
+		if msg := v["params"].(obj)["message"].(string); !strings.Contains(msg, "期間中に返品した対象ユーザーは1") || !strings.Contains(msg, "低いほど良い") {
+			t.Fatal(msg)
+		}
+		result := answer(obj{"action": "この内容で登録する"})["result"].(obj)
+		if result["isError"] != nil {
+			t.Fatal(result)
+		}
+		var registered abflow.State
+		if err := json.Unmarshal([]byte(result["content"].([]any)[0].(obj)["text"].(string)), &registered); err != nil {
+			t.Fatal(err)
+		}
+		plan := registered.Plan
+		if plan.Metric != "返品率（期間中に返品した対象ユーザーは1、それ以外は0）" ||
+			plan.MetricType != abflow.MetricBinary || plan.Direction != abflow.DirectionLower || plan.SalesGuardrail != nil {
+			t.Fatalf("unexpected plan: %+v", plan)
+		}
+	})
 }
 
 func TestMCPCancellationAndProtocolErrors(t *testing.T) {

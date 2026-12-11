@@ -23,7 +23,7 @@ func registerSchema() obj {
 	return schema(obj{
 		"sample":   obj{"type": "boolean", "description": "Use only when the user asked to try a sample"},
 		"goal":     str("Experiment goal already stated by the user"),
-		"metric":   str("Metric definition already stated by the user"),
+		"metric":   str("Name of a registered KPI already stated by the user"),
 		"database": str("DuckDB path already stated by the user"),
 	})
 }
@@ -33,6 +33,7 @@ type registerStep int
 const (
 	askGoal registerStep = iota
 	askMetric
+	askRetention
 	chooseDatabase
 	askDatabase
 	chooseTables
@@ -44,28 +45,31 @@ const (
 )
 
 const (
-	otherDatabase  = "別のファイルを指定する"
-	binaryMetric   = "購入したかなど、はい・いいえの割合"
-	meanMetric     = "売上や時間など、1人あたりの平均"
-	higherIsBetter = "高いほど良い"
-	lowerIsBetter  = "低いほど良い"
-	compareControl = "現行版と各変更版を比較"
-	compareAll     = "すべての組み合わせを比較"
-	editSettings   = "詳細設定を変更する"
-	editDuration   = "期間を変更する"
-	editStart      = "開始日時を変更する"
-	approvePlan    = "この内容で登録する"
-	cancelPlan     = "いったんやめる"
+	otherDatabase    = "別のファイルを指定する"
+	revisitAction    = "再訪する"
+	repurchaseAction = "再購入する"
+	compareControl   = "現行版と各変更版を比較"
+	compareAll       = "すべての組み合わせを比較"
+	editSettings     = "詳細設定を変更する"
+	editDuration     = "期間を変更する"
+	editMetric       = "主指標を変更する"
+	editStart        = "開始日時を変更する"
+	approvePlan      = "この内容で登録する"
+	cancelPlan       = "いったんやめる"
 )
 
 type registration struct {
-	step       registerStep
-	draft      abflow.Draft
-	days       abflow.DurationDays
-	candidates []abflow.Candidate
-	databases  []string
-	historical []abflow.TableName
-	observed   []abflow.TableName
+	step           registerStep
+	draft          abflow.Draft
+	metricHint     string
+	metricChoice   string
+	kpis           []abflow.KPI
+	retentionEvent string
+	days           abflow.DurationDays
+	candidates     []abflow.Candidate
+	databases      []string
+	historical     []abflow.TableName
+	observed       []abflow.TableName
 }
 
 func (r *registration) form(step registerStep, message string, props obj, required ...string) obj {
@@ -74,20 +78,25 @@ func (r *registration) form(step registerStep, message string, props obj, requir
 }
 
 func (r *registration) start(s abflow.Store, args registerArgs) (obj, error) {
+	r.metricHint = strings.TrimSpace(args.Metric)
 	r.draft = abflow.Draft{
 		Goal:           strings.TrimSpace(args.Goal),
-		Metric:         strings.TrimSpace(args.Metric),
 		Database:       strings.TrimSpace(args.Database),
 		Groups:         2,
 		ComparisonMode: abflow.CompareControl,
 		Population:     "テーブルに含まれる対象ユーザー全員（指標が0のユーザーを含む）",
 	}
 	if args.Sample {
-		if r.draft.Goal != "" || r.draft.Metric != "" || r.draft.Database != "" {
+		if r.draft.Goal != "" || r.metricHint != "" || r.draft.Database != "" {
 			return nil, fmt.Errorf("サンプルの登録では、目的・指標・データの指定を省いてください")
 		}
 		return r.sampleForm(s), nil
 	}
+	kpis, err := s.KPIs()
+	if err != nil {
+		return nil, err
+	}
+	r.kpis = kpis
 	return r.goalForm(), nil
 }
 
@@ -102,22 +111,52 @@ func (r *registration) goalForm() obj {
 	if r.draft.Goal != "" {
 		return r.metricForm()
 	}
-	return r.form(askGoal, "何を変えて、何が良くなれば成功ですか？ 例は「購入ボタンの文言を変えて、購入する人を増やしたい」です。", obj{
+	return r.form(askGoal, "何を変えて、何が良くなれば成功ですか？ 例は「商品詳細に使い方を載せて、売上を増やしたい」です。", obj{
 		"goal": str("試したい変更と期待する結果"),
 	}, "goal")
 }
 
 func (r *registration) metricForm() obj {
-	props := obj{
-		"kind":      en("数字の表し方", binaryMetric, meanMetric),
-		"direction": en("どちらに変わると改善ですか？", higherIsBetter, lowerIsBetter),
+	names := make([]string, 0, len(r.kpis))
+	selected := abflow.SalesKPI
+	if r.metricHint == "再訪率" || r.metricHint == "再購入率" {
+		selected = abflow.RetentionKPI
 	}
-	required := []string{"kind", "direction"}
-	if r.draft.Metric == "" {
-		props["metric"] = str("測るもの（例：期間中に1回以上購入したユーザーの割合）")
-		required = append(required, "metric")
+	for _, k := range r.kpis {
+		names = append(names, k.Name)
+		if strings.EqualFold(k.Name, r.metricHint) {
+			selected = k.Name
+		}
 	}
-	return r.form(askMetric, "結果を何で判断するか決めます。\n目的："+r.draft.Goal, props, required...)
+	if r.metricChoice != "" {
+		selected = r.metricChoice
+	}
+	choice := en("主指標", names...)
+	choice["default"] = selected
+	return r.form(askMetric, "実験の主指標をチームのKPI一覧から選んでください。新しい指標は「KPIを足す」と依頼して保存できます。\n目的："+r.draft.Goal, obj{"metric": choice}, "metric")
+}
+
+func (r *registration) retentionForm() obj {
+	event := en("継続とみなす行動", revisitAction, repurchaseAction)
+	switch r.metricHint {
+	case "再訪率":
+		event["default"] = revisitAction
+	case "再購入率":
+		event["default"] = repurchaseAction
+	}
+	if r.retentionEvent != "" {
+		event["default"] = r.retentionEvent
+	}
+	decline := obj{
+		"type": "number", "title": "現行版と比べて許容する売上の減少率（%）",
+		"minimum": 0, "maximum": 100,
+	}
+	if r.draft.SalesGuardrail != nil {
+		decline["default"] = r.draft.SalesGuardrail.MaxDeclinePercent
+	}
+	return r.form(askRetention, "実験開始時に割り付けた対象者が、選んだ実験期間内に継続した割合を測ります。売上（対象ユーザー1人あたり）は採用前に別途確認します。", obj{
+		"event": event, "max_sales_decline_percent": decline,
+	}, "event", "max_sales_decline_percent")
 }
 
 func (r *registration) databaseForm(s abflow.Store) (obj, error) {
@@ -229,6 +268,9 @@ func (r *registration) effect(value float64) string {
 
 func (r *registration) durationForm() obj {
 	msg := "過去と同じくらいのデータが集まる場合に、最終判定で約8割の確率で見つかる差の目安です。期間を選んでください。"
+	if r.draft.SalesGuardrail != nil {
+		msg += "\nここで選ぶ期間が継続率の最終観測期間です。中間判定では開始から中間判定日までを集計します。"
+	}
 	if r.draft.TargetMDE > 0 {
 		msg += " 希望する差は" + r.effect(r.draft.TargetMDE) + "です。"
 	}
@@ -284,17 +326,16 @@ func displayTime(t time.Time) string { return t.Local().Format("2006年1月2日 
 
 func (r *registration) planForm() obj {
 	p := r.draft.Plan()
-	direction := higherIsBetter
-	if p.Direction == abflow.DirectionLower {
-		direction = lowerIsBetter
-	}
 	comparison := compareControl
 	if p.ComparisonMode == abflow.CompareAll {
 		comparison = compareAll
 	}
-	msg := fmt.Sprintf("この内容で登録しますか？\n目的：%s\n指標：%s（%s）\n対象：%s\n比較：%dグループ。%s\n開始：%s。期間は%d日間（%d日目に中間判定）\nデータ：%s\n事前：%s（%s時点）／実験：%s",
-		p.Goal, p.Metric, direction, p.Population, p.Groups, comparison, displayTime(p.Start),
+	msg := fmt.Sprintf("この内容で登録しますか？\n目的：%s\n主指標：%s（%s）\n対象：%s\n比較：%dグループ。%s\n開始：%s。期間は%d日間（%d日目に中間判定）\nデータ：%s\n事前：%s（%s時点）／実験：%s",
+		p.Goal, p.Metric, directionLabel(p.Direction), p.Population, p.Groups, comparison, displayTime(p.Start),
 		r.days, r.days.Look1Days(), p.Database, p.HistoricalTable, displayTime(p.HistoricalEnd), p.ObservedTable)
+	if p.SalesGuardrail != nil {
+		msg += fmt.Sprintf("\n売上ガードレール：対象ユーザー1人あたりの売上の減少が、現行版比で%g%%以内かを採用前に別途確認します。この判定では継続率を分析します。", p.SalesGuardrail.MaxDeclinePercent)
+	}
 	if p.UseCUPED {
 		msg += "\n開始前の指標でばらつきを調整します（CUPED）。"
 	}
@@ -302,7 +343,7 @@ func (r *registration) planForm() obj {
 		msg += "\n見つけたい差：" + r.effect(p.TargetMDE)
 	}
 	return r.form(confirmPlan, msg, obj{
-		"action": en("計画の確認", approvePlan, editDuration, editStart, cancelPlan),
+		"action": en("計画の確認", approvePlan, editMetric, editDuration, editStart, cancelPlan),
 	}, "action")
 }
 
@@ -331,6 +372,8 @@ func (r *registration) collect(s abflow.Store, content json.RawMessage) (obj, er
 		return r.goalForm(), nil
 	case askMetric:
 		return r.setMetric(s, content)
+	case askRetention:
+		return r.setRetention(s, content)
 	case chooseDatabase, askDatabase:
 		var a struct{ Database string }
 		if err := strict(content, &a); err != nil {
@@ -399,32 +442,70 @@ func (r *registration) collect(s abflow.Store, content json.RawMessage) (obj, er
 }
 
 func (r *registration) setMetric(s abflow.Store, content json.RawMessage) (obj, error) {
-	var a struct{ Metric, Kind, Direction string }
+	var a struct{ Metric string }
 	if err := strict(content, &a); err != nil {
 		return nil, err
 	}
-	if r.draft.Metric == "" {
-		r.draft.Metric = strings.TrimSpace(a.Metric)
+	for _, k := range r.kpis {
+		if k.Name != a.Metric {
+			continue
+		}
+		if k.Name == abflow.RetentionKPI {
+			return r.retentionForm(), nil
+		}
+		r.changeMetric(k.Name)
+		r.draft.Metric = fmt.Sprintf("%s（%s）", k.Name, k.Definition)
+		r.draft.MetricType = k.MetricType
+		r.draft.Direction = k.Direction
+		r.retentionEvent = ""
+		r.draft.SalesGuardrail = nil
+		return r.databaseForm(s)
 	}
-	switch a.Kind {
-	case binaryMetric:
-		r.draft.MetricType = abflow.MetricBinary
-	case meanMetric:
-		r.draft.MetricType = abflow.MetricMean
+	next := r.metricForm()
+	next["message"] = "KPI一覧から主指標を選んでください。「KPIを足す」と依頼すると新しい指標を保存できます。"
+	return next, nil
+}
+
+func (r *registration) changeMetric(choice string) {
+	if r.metricChoice != choice {
+		r.draft.TargetMDE = 0
+		r.draft.UseCUPED = false
+	}
+	r.metricChoice = choice
+}
+
+func (r *registration) setRetention(s abflow.Store, content json.RawMessage) (obj, error) {
+	var a struct {
+		Event           string
+		MaxSalesDecline *float64 `json:"max_sales_decline_percent"`
+	}
+	if err := strict(content, &a); err != nil {
+		return nil, err
+	}
+	var metric string
+	switch a.Event {
+	case revisitAction:
+		metric = "継続率（開始時に割り付けた対象者のうち、割付後に別の訪問で再訪した割合）"
+	case repurchaseAction:
+		metric = "継続率（開始時に割り付けた購入経験者のうち、割付後に再購入した割合）"
 	default:
-		return nil, fmt.Errorf("指標の表し方を選んでください")
+		return r.retentionForm(), nil
 	}
-	switch a.Direction {
-	case higherIsBetter:
-		r.draft.Direction = abflow.DirectionHigher
-	case lowerIsBetter:
-		r.draft.Direction = abflow.DirectionLower
-	default:
-		return nil, fmt.Errorf("どちらに変わると改善か選んでください")
+	if a.MaxSalesDecline == nil || *a.MaxSalesDecline < 0 || *a.MaxSalesDecline > 100 {
+		next := r.retentionForm()
+		next["message"] = "現行版と比べて許容する売上の減少率を0〜100%で入力してください。減少を許容しない場合は0を入力します。"
+		return next, nil
 	}
-	if r.draft.Metric == "" {
-		return r.metricForm(), nil
+	if r.retentionEvent != a.Event {
+		r.draft.TargetMDE = 0
+		r.draft.UseCUPED = false
 	}
+	r.changeMetric(abflow.RetentionKPI)
+	r.draft.Direction = abflow.DirectionHigher
+	r.retentionEvent = a.Event
+	r.draft.Metric = metric
+	r.draft.MetricType = abflow.MetricBinary
+	r.draft.SalesGuardrail = &abflow.SalesGuardrail{MaxDeclinePercent: *a.MaxSalesDecline}
 	return r.databaseForm(s)
 }
 
@@ -489,6 +570,8 @@ func (r *registration) decide(s abflow.Store, content json.RawMessage) (obj, any
 		return nil, st, err
 	}
 	switch a.Action {
+	case editMetric:
+		return r.metricForm(), nil, nil
 	case editDuration:
 		return r.durationForm(), nil, nil
 	case editStart:

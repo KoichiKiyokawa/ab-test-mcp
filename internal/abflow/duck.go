@@ -46,6 +46,8 @@ type Draft struct {
 	ObservedTable   TableName      `json:"observed_table"`
 	TargetMDE       float64        `json:"target_mde"`
 	UseCUPED        bool           `json:"use_cuped,omitempty"`
+
+	SalesGuardrail *SalesGuardrail `json:"sales_guardrail,omitempty"`
 }
 
 func (d Draft) Plan() Plan {
@@ -68,6 +70,7 @@ func (d Draft) Plan() Plan {
 		ObservedTable:   d.ObservedTable,
 		TargetMDE:       d.TargetMDE,
 		UseCUPED:        d.UseCUPED,
+		SalesGuardrail:  d.SalesGuardrail,
 	}
 }
 
