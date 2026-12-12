@@ -380,7 +380,11 @@ func Serve(s abflow.Store, in io.Reader, out io.Writer) error {
 							} else {
 								msg += "実験開始から集計終了日時までのデータを使います。実際の割付ログを含めてください。"
 							}
-							msg += "未購入・未発生の0を含め、登録条件と一致するDuckDBテーブルを確認してください。"
+							msg += "\n"
+							if st.Plan.MetricType == abflow.MetricBinary {
+								msg += "登録した指標の条件を満たす人は1、それ以外の対象者は0です。"
+							}
+							msg += "値が0の人も必ず含めてください。登録条件と一致するDuckDBテーブルを確認してください。"
 							if stage == abflow.AnalysisLook1 {
 								msg += "\n" + sequentialSummary(st.Plan)
 							} else if stage == abflow.AnalysisLook2 && st.Plan.Sequential != nil {
