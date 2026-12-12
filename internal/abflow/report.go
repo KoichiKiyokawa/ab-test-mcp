@@ -159,9 +159,9 @@ func (v *reportPage) describeChange(c Comparison) {
 	case c.Difference < 0:
 		change = "減少"
 	}
-	v.Lead = "変更版で" + v.comparisonLabel() + "が"
+	v.Lead = v.comparisonLabel()
 	v.Change = strings.TrimPrefix(v.delta(math.Abs(c.Difference)), "+") + change
-	v.Title = v.Lead + v.Change
+	v.Title = v.Lead + "　変更版で" + v.Change
 }
 
 func reportPValue(p float64) string {
