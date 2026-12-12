@@ -4,3 +4,4 @@ test-results/
 .void/
 .void-wrangler.jsonc
 .cloudflare/
+/.wrangler/
