@@ -104,8 +104,8 @@ func (r *registration) start(s abflow.Store, args registerArgs) (obj, error) {
 
 func (r *registration) sampleForm(s abflow.Store) obj {
 	r.draft.Start = suggestedStart(s)
-	msg := "合成データで、現行版と変更版の購入率を7日間比べます。開始後4日目に中間判定、7日目に最終判定を行います。"
-	msg += "\n開始日時は" + abflow.DisplayTime(r.draft.Start) + "です。この内容で始めますか？"
+	msg := "合成データで、現行版と変更版の購入率を比べます。\n"
+	msg += registrationSchedule(r.draft.Start, abflow.Duration7) + "\nこの内容で始めますか？"
 	return r.form(confirmSample, msg, obj{"action": en("サンプル実験", approvePlan, cancelPlan)}, "action")
 }
 
@@ -353,15 +353,23 @@ func suggestedStart(s abflow.Store) time.Time {
 	return s.NowUTC().Add(24 * time.Hour).Truncate(time.Minute)
 }
 
+func registrationSchedule(start time.Time, days abflow.DurationDays) string {
+	p := abflow.Plan{Start: start, Look1Days: days.Look1Days(), Look2Days: days}
+	return fmt.Sprintf("実験期間：%d日間\n開始：%s\n中間判定：%sから（開始の%d日後）\n最終判定：%sから（開始の%d日後）",
+		days, abflow.DisplayTime(start),
+		abflow.DisplayTime(p.Cut(abflow.Look1)), p.Look1Days,
+		abflow.DisplayTime(p.Cut(abflow.Look2)), p.Look2Days)
+}
+
 func (r *registration) planForm() obj {
 	p := r.draft.Plan()
 	comparison := compareControl
 	if p.ComparisonMode == abflow.CompareAll {
 		comparison = compareAll
 	}
-	msg := fmt.Sprintf("この内容で登録しますか？\n目的：%s\n主指標：%s（%s）\n対象：%s\n比較：%dグループ。%s\n開始：%s。期間は%d日間（%d日目に中間判定）\nデータ：%s\n事前：%s（%s時点）／実験：%s",
-		p.Goal, p.Metric, directionLabel(p.Direction), p.Population, p.Groups, comparison, abflow.DisplayTime(p.Start),
-		r.days, r.days.Look1Days(), p.Database, p.HistoricalTable, abflow.DisplayTime(p.HistoricalEnd), p.ObservedTable)
+	msg := fmt.Sprintf("この内容で登録しますか？\n目的：%s\n主指標：%s（%s）\n対象：%s\n比較：%dグループ。%s\n%s\nデータ：%s\n事前：%s（%s時点）／実験：%s",
+		p.Goal, p.Metric, directionLabel(p.Direction), p.Population, p.Groups, comparison,
+		registrationSchedule(p.Start, r.days), p.Database, p.HistoricalTable, abflow.DisplayTime(p.HistoricalEnd), p.ObservedTable)
 	if p.SalesGuardrail != nil {
 		msg += fmt.Sprintf("\n売上ガードレール：対象ユーザー1人あたりの売上の減少が、現行版比で%g%%以内かを採用前に別途確認します。この判定では継続率を分析します。", p.SalesGuardrail.MaxDeclinePercent)
 	}
