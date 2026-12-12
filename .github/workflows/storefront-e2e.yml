@@ -1,0 +1,40 @@
+name: Storefront E2E
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "sample/**"
+      - ".github/workflows/storefront-e2e.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  storefront-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: sample
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: pnpm/setup@v3.2.0
+        with:
+          working-directory: sample
+          runtime: node@24
+          require-lockfile: true
+
+      - name: Install Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Run E2E tests
+        run: pnpm test:e2e
+
+      - name: Upload browser recordings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: storefront-e2e-videos
+          path: sample/test-results/**/video.webm

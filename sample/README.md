@@ -16,6 +16,17 @@ pnpm dev
 
 `pnpm build` で型チェックと本番ビルドを実行できます。
 
+## E2Eテスト
+
+`sample/` で次のコマンドを実行すると、本番ビルドを Chromium で開き、PC幅でのゲスト購入とスマートフォン幅での会員購入を確認します。
+
+```sh
+pnpm exec playwright install chromium
+pnpm test:e2e
+```
+
+各テストの録画は `test-results/` 以下に `video.webm` として保存されます。
+
 ## 主な購入の流れ
 
 ```mermaid
