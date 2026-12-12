@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -269,11 +270,16 @@ func (r *registration) estimate(s abflow.Store) (obj, error) {
 
 func durationLabel(days abflow.DurationDays) string { return fmt.Sprintf("%d日", days) }
 
-func (r *registration) effect(value float64) string {
-	if r.draft.MetricType == abflow.MetricBinary {
-		return fmt.Sprintf("%.3gポイント", value*100)
+func durationSampleSize(c abflow.Candidate, target float64) string {
+	// The candidate MDE already includes the two smallest groups, variance
+	// adjustment and final boundary. With fixed shares, MDE scales as 1/sqrt(N).
+	ratio := c.MDE / target
+	n := float64(c.HistoricalN) * (ratio * ratio)
+	required := "は見積もれません"
+	if n >= 1 && n < float64(math.MaxInt) {
+		required = fmt.Sprintf("は約%.0f人", math.Ceil(n))
 	}
-	return fmt.Sprintf("%.3g", value)
+	return fmt.Sprintf(" ／ 見込み人数は合計%d人、必要人数%s", c.HistoricalN, required)
 }
 
 func (r *registration) durationHistory(c abflow.Candidate) string {
@@ -292,8 +298,8 @@ func (r *registration) durationForm() obj {
 	if r.draft.SalesGuardrail != nil {
 		msg += "\nここで選ぶ期間が継続率の最終観測期間です。早期終了した場合、結果は中間判定までの継続率です。"
 	}
-	if r.draft.TargetMDE > 0 {
-		msg += " 希望する差は" + r.effect(r.draft.TargetMDE) + "です。"
+	if p.TargetMDE > 0 {
+		msg += " 希望する差は" + p.MetricType.FormatPlanningEffect(p.TargetMDE) + "です。"
 	}
 	var values []string
 	var recommended string
@@ -305,18 +311,21 @@ func (r *registration) durationForm() obj {
 			continue
 		}
 		values = append(values, label)
-		if recommended == "" && (r.draft.TargetMDE == 0 || c.MDE <= r.draft.TargetMDE) {
+		if recommended == "" && (p.TargetMDE == 0 || c.MDE <= p.TargetMDE) {
 			recommended = label
 		}
-		msg += "\n" + label + "間なら約" + r.effect(c.MDE) + "の差" + history
+		msg += "\n" + label + "間なら約" + p.MetricType.FormatPlanningEffect(c.MDE) + "の差" + history
 		if r.draft.MetricType == abflow.MetricMean && c.Mean > 0 && c.Relative != nil {
 			msg += fmt.Sprintf(" ／ 事前平均比 約%.3g%%", *c.Relative)
 		}
 		if r.draft.UseCUPED && c.CUPEDVarianceReduction != nil {
 			msg += fmt.Sprintf(" ／ 事前データでの分散低減率 %.3g%%", *c.CUPEDVarianceReduction)
 		}
-		if r.draft.TargetMDE > 0 && c.MDE > r.draft.TargetMDE {
-			msg += "。希望する差を見つけるには人数が足りない見込みです。"
+		if p.TargetMDE > 0 {
+			msg += durationSampleSize(c, p.TargetMDE)
+			if c.MDE > p.TargetMDE {
+				msg += "。希望する差を見つけるには人数が足りない見込みです。"
+			}
 		}
 	}
 	if len(values) == 0 {
@@ -328,6 +337,9 @@ func (r *registration) durationForm() obj {
 			intro += "開始前の指標を使い、CUPEDでばらつきを調整済みです。"
 		} else if r.draft.MetricType == abflow.MetricBinary {
 			intro += "対象人数が同じ場合、割合が50%に近いほど小さな差を見つけにくくなります。"
+		}
+		if p.TargetMDE > 0 {
+			intro += "必要人数は、割付比率と指標のばらつきが同じ場合の全グループの合計です。各グループの最低人数などの条件は別に確認します。"
 		}
 		msg = intro + "期間を選んでください。" + msg
 	}
@@ -407,7 +419,7 @@ func (r *registration) planForm() obj {
 		msg += "\n開始前の指標でばらつきを調整します（CUPED）。"
 	}
 	if p.TargetMDE > 0 {
-		msg += "\n見つけたい差：" + r.effect(p.TargetMDE)
+		msg += "\n見つけたい差：" + p.MetricType.FormatPlanningEffect(p.TargetMDE)
 	}
 	return r.form(confirmPlan, msg, obj{
 		"action": en("計画の確認", approvePlan, editMetric, editDuration, editStart, cancelPlan),

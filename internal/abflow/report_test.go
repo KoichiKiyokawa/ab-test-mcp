@@ -123,3 +123,44 @@ func TestReportPhasesAndGuardrail(t *testing.T) {
 		t.Fatal("accepted invalid group")
 	}
 }
+
+func TestReportPlannedDetectableEffect(t *testing.T) {
+	p := sampleDraft(time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)).Plan()
+	p.Groups, p.Look2Days, p.Look1Days = 2, Duration14, Duration14.Look1Days()
+	p.Sequential = newSequentialDesign(1)
+	last := Report{Stage: AnalysisLook1, Outcome: OutcomeComplete, Counts: []int{500, 500}, Means: []float64{.2, .4},
+		Alpha: p.Sequential.InterimAlpha, Comparisons: []Comparison{{A: 0, B: 1, Difference: .2, Significant: true}}}
+	render := func() string {
+		t.Helper()
+		page, err := buildReport(State{Plan: p, Status: StatusComplete, Reports: []Report{last}}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		if err := reportTemplate.Execute(&buf, page); err != nil {
+			t.Fatal(err)
+		}
+		return buf.String()
+	}
+	p.Candidates = []Candidate{{Days: 7, MDE: .1}, {Days: 14, MDE: .0325}, {Days: 21, MDE: .02}}
+	p.MetricType, p.TargetMDE = MetricBinary, 0
+	report := render()
+	_, details, _ := strings.Cut(report, "<summary>実験計画と検定の詳細</summary>")
+	plan, _, _ := strings.Cut(details, "<h2>検定の詳細</h2>")
+	for _, want := range []string{"検出できる差の目安", "14日間で約3.25ポイント", "約80%", "事前見積もり", "有意差の判定基準ではありません"} {
+		if !strings.Contains(plan, want) {
+			t.Errorf("missing %q: %s", want, plan)
+		}
+	}
+	p.MetricType, p.TargetMDE, p.Candidates[1].MDE = MetricMean, 80, 125
+	if !strings.Contains(render(), "14日間で約125。") {
+		t.Fatal("expected the chosen estimate in metric units, regardless of the target")
+	}
+	p.Sequential = nil
+	for _, candidates := range [][]Candidate{nil, {{Days: 7, MDE: 1}}, {{Days: 14}}} {
+		p.Candidates = candidates
+		if strings.Contains(render(), "検出できる差の目安") {
+			t.Fatal("unexpected estimate without saved MDE for the planned duration")
+		}
+	}
+}

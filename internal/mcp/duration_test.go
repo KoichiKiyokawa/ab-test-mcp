@@ -69,3 +69,45 @@ func TestDurationEstimatePercentages(t *testing.T) {
 		t.Error(msg)
 	}
 }
+
+func TestDurationSampleSizeForTarget(t *testing.T) {
+	r := registration{
+		draft:        abflow.Draft{MetricType: abflow.MetricMean, Groups: 3, UseCUPED: true, TargetMDE: 4},
+		metricChoice: "売上",
+		candidates: []abflow.Candidate{
+			{Days: 7, HistoricalN: 601, MinExpectedN: 200, MDE: 5, CUPEDVarianceReduction: new(25.0)},
+			{Days: 14, HistoricalN: 900, MinExpectedN: 299, MDE: 4},
+			{Days: 21, HistoricalN: 1200, MinExpectedN: 399, MDE: 2},
+		},
+	}
+	form := r.durationForm()
+	msg := form["message"].(string)
+	for _, want := range []string{"見込み人数は合計601人、必要人数は約940人", "見込み人数は合計900人、必要人数は約900人", "見込み人数は合計1200人、必要人数は約300人"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("missing %q: %s", want, msg)
+		}
+	}
+	if strings.Count(msg, "人数が足りない") != 1 || form["requestedSchema"].(obj)["properties"].(obj)["duration"].(obj)["default"] != "14日" {
+		t.Error(msg)
+	}
+	r.draft.MetricType, r.draft.TargetMDE = abflow.MetricBinary, .02
+	r.candidates = []abflow.Candidate{
+		{Days: 7, HistoricalN: 600, HistoricalEvents: new(0), MinExpectedN: 199},
+		{Days: 14, HistoricalN: 600, HistoricalEvents: new(120), MinExpectedN: 199, Mean: .2, MDE: .04},
+	}
+	msg = r.durationForm()["message"].(string)
+	if !strings.Contains(msg, "希望する差は2ポイント") || !strings.Contains(msg, "見込み人数は合計600人、必要人数は約2400人") || strings.Count(msg, "見込み人数は合計") != 1 {
+		t.Error(msg)
+	}
+	r.draft.TargetMDE = 0
+	if msg = r.durationForm()["message"].(string); strings.Contains(msg, "必要人数") {
+		t.Error(msg)
+	}
+	for _, target := range []float64{1e-15, 1e-300, 1e300} {
+		r.draft.TargetMDE = target
+		msg = r.durationForm()["message"].(string)
+		if !strings.Contains(msg, "必要人数は見積もれません") || strings.Contains(msg, "Inf") || strings.Contains(msg, "NaN") {
+			t.Error(msg)
+		}
+	}
+}
