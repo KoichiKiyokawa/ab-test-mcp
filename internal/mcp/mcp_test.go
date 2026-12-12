@@ -120,6 +120,9 @@ func TestMCPRegistrationAndTools(t *testing.T) {
 	if initResp["result"].(map[string]any)["protocolVersion"] != "2025-06-18" {
 		t.Fatalf("unexpected protocolVersion: %v", initResp)
 	}
+	if instructions := initResp["result"].(obj)["instructions"].(string); !strings.Contains(instructions, "ab_report") {
+		t.Fatalf("missing HTML report guidance: %s", instructions)
+	}
 	// Duplicate initialize fails
 	send(obj{"id": 4, "method": "initialize", "params": obj{"protocolVersion": "2025-11-25", "capabilities": obj{}}})
 	if recv()["error"] == nil {
@@ -134,8 +137,19 @@ func TestMCPRegistrationAndTools(t *testing.T) {
 	}
 	send(obj{"id": 6, "method": "tools/list"})
 	listResp := recv()
-	if len(listResp["result"].(map[string]any)["tools"].([]any)) != 5 {
-		t.Fatalf("expected 5 tools, got %v", listResp)
+	tools := listResp["result"].(obj)["tools"].([]any)
+	if len(tools) != 6 {
+		t.Fatalf("expected 6 tools, got %v", listResp)
+	}
+	i := slices.IndexFunc(tools, func(v any) bool { return v.(obj)["name"] == "ab_report" })
+	if i < 0 {
+		t.Fatal("ab_report missing from tools/list")
+	}
+	reportSchema := tools[i].(obj)["inputSchema"].(obj)
+	fields := reportSchema["properties"].(obj)
+	if len(fields) != 2 || fields["id"].(obj)["type"] != "string" || fields["synthetic"].(obj)["type"] != "boolean" ||
+		!slices.Equal(reportSchema["required"].([]any), []any{"id"}) || reportSchema["additionalProperties"] != false {
+		t.Fatalf("unexpected ab_report schema: %v", reportSchema)
 	}
 
 	// Register with CUPED
@@ -659,6 +673,12 @@ func TestMCPSampleRegistration(t *testing.T) {
 	st, err := s.Load(registered.Plan.ID)
 	if err != nil || st.Plan.Look2Days != abflow.Duration7 || st.Plan.MetricType != abflow.MetricBinary {
 		t.Fatal(st, err)
+	}
+	send(obj{"id": 4, "method": "tools/call", "params": obj{"name": "ab_report", "arguments": obj{"id": st.Plan.ID}}})
+	raw := recv()["result"].(obj)["content"].([]any)[0].(obj)["text"].(string)
+	var report abflow.HTMLReport
+	if err := json.Unmarshal([]byte(raw), &report); err != nil || !report.Synthetic || report.Status != abflow.StatusRegistered {
+		t.Fatalf("expected synthetic sample report: %s %v", raw, err)
 	}
 	for _, tt := range []struct {
 		stage abflow.SnapshotStage

@@ -15,5 +15,6 @@ When the user requests A/B experiment design or analysis, call abflow's MCP tool
 - Use the server's numerical values and decisions. New experiments use the two-look O’Brien–Fleming design. Follow the stored plan for existing experiments.
 - At `look1`, proceed to `look2` only after `CONTINUE`. If the report says `COMPLETE`, testing has ended, including at the interim look. Use `ab_status` to review results. Never request an extra look.
 - Report a winner only when a completed report contains `best_group` (group 0 is the control). When `sales_guardrail_pending_review` is present, give the primary metric results and tell the user to verify sales before deciding whether to adopt the change.
+- When testing is complete or the user asks for a report, call `ab_report` with the experiment ID and link the local HTML file in `path`. Use `synthetic: true` for simulated data. The built-in sample is marked automatically. The report uses the saved state and includes the goal, population and metric text. Check that text before sharing and do not send the file to others without permission.
 
 The server handles enforcement within its own process. Do not directly edit the state files.

@@ -18,6 +18,7 @@ type Command string
 const (
 	CmdServe  Command = "serve"
 	CmdStatus Command = "status"
+	CmdReport Command = "report"
 	CmdSQL    Command = "sql"
 	CmdAssign Command = "assign"
 )
@@ -46,7 +47,7 @@ func run(rawArgs []string, defaultDir string, in io.Reader, out io.Writer) error
 	}
 	args := flags.Args()
 	if len(args) == 0 {
-		return fmt.Errorf("usage: abflow [-state DIR] serve|status ID|sql ID TABLE aa|ab|assign ID aa|ab USER_ID")
+		return fmt.Errorf("usage: abflow [-state DIR] serve|status ID|report ID [--synthetic]|sql ID TABLE aa|ab|assign ID aa|ab USER_ID")
 	}
 	store := abflow.Store{Dir: *dir}
 	var res any
@@ -65,6 +66,19 @@ func run(rawArgs []string, defaultDir string, in io.Reader, out io.Writer) error
 			return err
 		}
 		res, err = store.PublicStatus(id)
+		if err != nil {
+			return err
+		}
+	case CmdReport:
+		synthetic := len(args) == 3 && args[2] == "--synthetic"
+		if len(args) != 2 && !synthetic {
+			return fmt.Errorf("report ID [--synthetic]")
+		}
+		id, err := abflow.ParseExperimentID(args[1])
+		if err != nil {
+			return err
+		}
+		res, err = store.ExportHTML(id, synthetic)
 		if err != nil {
 			return err
 		}

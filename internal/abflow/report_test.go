@@ -1,0 +1,120 @@
+package abflow
+
+import (
+	"bytes"
+	"html"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestHTMLReportUsesOnlySavedAggregates(t *testing.T) {
+	p := sampleDraft(time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)).Plan()
+	p.ID = "not-for-display"
+	p.Database = "/tmp/private-unpublished.duckdb"
+	p.Salt = "0123456789abcdef0123456789abcdef"
+	p.Goal = `入力の負担を下げる <img src="https://example.com/" onerror="alert(1)">`
+	p.Population = "配送先の入力欄を開いた人"
+	p.Metric = "入力エラー率"
+	p.HistoricalTable = "private_history"
+	p.ObservedTable = "private_observed"
+	p.MetricType, p.Direction, p.Groups = MetricBinary, DirectionLower, 2
+	p.Sequential = newSequentialDesign(1)
+	aa := Report{Stage: AnalysisAA, Outcome: OutcomeAAPassed, Cutoff: p.HistoricalEnd}
+	r := Report{Stage: AnalysisLook1, Outcome: OutcomeComplete, Cutoff: p.Cut(Look1), Alpha: p.Sequential.InterimAlpha,
+		Counts: []int{200, 200}, Means: []float64{.30, .10}, BestGroup: new(GroupID(1)), DataSHA: "private-digest",
+		Reason: "private-diagnostic", Comparisons: []Comparison{{A: 0, B: 1, Difference: -.2, Lower: -.309, Upper: -.091, P: .000003, Significant: true}}}
+	s := Store{Dir: t.TempDir(), Query: func(_, _ string) ([]byte, error) { t.Fatal("export queried raw data"); return nil, nil }}
+	st := State{Version: 1, Plan: p, PlanSHA: PlanHash(p), Status: StatusComplete, Reports: []Report{aa, r}}
+	if err := s.Save(st); err != nil {
+		t.Fatal(err)
+	}
+	read := func(path string) []byte {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	stateFile, _ := s.path(p.ID)
+	before := read(stateFile)
+	result, err := s.ExportHTML(p.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Status != StatusComplete || !result.Synthetic || filepath.Dir(result.Path) != filepath.Join(s.Dir, "reports") {
+		t.Fatal(result)
+	}
+	first := read(result.Path)
+	source := string(first)
+	for _, secret := range []string{p.ID.String(), p.Database, string(p.Salt), string(p.ObservedTable), string(p.HistoricalTable), r.Reason, r.DataSHA, st.PlanSHA, "<img", "<script", "ZgotmplZ", "<link ", "<iframe"} {
+		if strings.Contains(source, secret) {
+			t.Errorf("unexpected private field or active content %q", secret)
+		}
+	}
+	visible := html.UnescapeString(source)
+	for _, want := range []string{"合成データ", p.Goal, p.Population, p.Metric, "低いほど良い", "中間判定で早期終了", "B（変更版）が優位", "100人あたり約20.0人少なく", "200人中60人", "200人中20人", "30.00%", "10.00%", "-20.00", "ポイント", "-30.90 〜 -9.10", "0.00516579", "早期終了のため実施しません", "default-src 'none'"} {
+		if !strings.Contains(visible, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+	next, err := s.ExportHTML(p.ID, true)
+	if err != nil || next != result || !bytes.Equal(read(next.Path), first) || !bytes.Equal(read(stateFile), before) {
+		t.Fatalf("export changed stored data or content: %v", err)
+	}
+	if _, err := s.ExportHTML("../outside", false); err == nil {
+		t.Fatal("accepted invalid ID")
+	}
+}
+
+func TestReportPhasesAndGuardrail(t *testing.T) {
+	p := sampleDraft(time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)).Plan()
+	p.Groups = 2
+	p.Sequential = newSequentialDesign(1)
+	p.SalesGuardrail = nil
+	aa := Report{Stage: AnalysisAA, Outcome: OutcomeAAPassed}
+	failed := Report{Stage: AnalysisAA, Outcome: OutcomeAAFailed}
+	stopped := Report{Stage: AnalysisLook1, Outcome: OutcomeStopped}
+	interim := Report{Stage: AnalysisLook1, Outcome: OutcomeContinue, Counts: []int{101, 99}, Means: []float64{200, 220},
+		Alpha: p.Sequential.InterimAlpha, Comparisons: []Comparison{{A: 0, B: 1, Difference: 20, P: .2, Lower: -20, Upper: 60}}}
+	last := interim
+	last.Stage, last.Outcome, last.Alpha = AnalysisLook2, OutcomeComplete, p.Sequential.FinalAlpha
+	last.CUPED = &CUPEDReport{AdjustedMeans: []float64{205, 218}, VarianceReduction: .1}
+	last.Comparisons = []Comparison{{A: 0, B: 1, Difference: 13, P: .3, Lower: -17, Upper: 43}}
+	for _, tc := range []struct {
+		status  ExperimentStatus
+		reports []Report
+		want    string
+		pairs   int
+	}{
+		{StatusRegistered, nil, "事前確認を予定", 0},
+		{StatusAAPassed, []Report{aa}, "通過", 0},
+		{StatusAAFailed, []Report{failed}, "偏り", 0},
+		{StatusStopped, []Report{aa, stopped}, "比率", 0},
+		{StatusLook1Done, []Report{aa, interim}, "続けます", 1},
+		{StatusComplete, []Report{aa, interim, last}, "勝者は確定していません", 1},
+	} {
+		t.Run(string(tc.status), func(t *testing.T) {
+			page, err := buildReport(State{Plan: p, Status: tc.status, Reports: tc.reports}, false)
+			if err != nil || !strings.Contains(page.Title, tc.want) || len(page.Pairs) != tc.pairs || page.Synthetic {
+				t.Fatalf("page %+v err %v", page, err)
+			}
+			if tc.status == StatusComplete && (!page.Adjusted || page.Groups[1].Adjusted != "218" || page.Pairs[0].Difference != "+13.00") {
+				t.Fatal("expected adjusted estimates")
+			}
+		})
+	}
+	p.SalesGuardrail = &SalesGuardrail{MaxDeclinePercent: 2}
+	p.Sequential = nil
+	page, err := buildReport(State{Plan: p, Status: StatusComplete, Reports: []Report{aa, interim, last}}, false)
+	if err != nil || !strings.Contains(page.Guardrail, "2%以内") || !strings.Contains(page.Title, "保留") || !strings.Contains(page.Method, "旧計画") {
+		t.Fatal(page, err)
+	}
+	last.Comparisons[0].B = 3
+	if _, err := buildReport(State{Plan: p, Status: StatusComplete, Reports: []Report{aa, interim, last}}, false); err == nil {
+		t.Fatal("accepted invalid group")
+	}
+}

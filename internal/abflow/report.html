@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>{{.Title}}｜{{.Metric}}｜abflow</title>
+<style>
+:root{--ink:#142e31;--sub:#485f62;--teal:#06645f;--line:#d5e1df;--tint:#e8f5f0;--rust:#8b431f}
+*{box-sizing:border-box}
+body{margin:0;background:#f3f6f5;color:var(--ink);font:16px/1.75 system-ui,"Hiragino Sans","Yu Gothic",sans-serif;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;line-break:strict}
+main{max-width:920px;margin:2rem auto;background:white;padding:clamp(20px,5vw,58px);border-top:5px solid var(--teal)}
+header,.row,.heading,.pair{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:8px 24px}
+header,footer,.meta{color:var(--sub);font-size:.85rem}
+strong{font-weight:680}
+.brand{color:var(--teal);font-size:1.17rem;letter-spacing:-.03em;margin-right:12px}
+.simulation{font-weight:650;color:var(--rust)}
+h1,h2,p,dl,dd{margin:0}
+h1{font-size:clamp(1.55rem,4.5vw,2.35rem);line-height:1.4;letter-spacing:-.025em;margin:4px 0 12px;text-wrap:balance}
+.summary{margin:30px 0 20px}
+.phase{color:var(--teal);font-weight:680;font-size:.91rem}
+.goal{font-size:1.05rem;line-height:1.7;white-space:pre-wrap}
+h2{font-size:1.12rem;line-height:1.6;letter-spacing:.015em}
+section{margin-top:27px}
+.heading{border-bottom:1px solid var(--line);padding-bottom:10px;margin-bottom:14px}
+.explanation{margin-top:10px;color:var(--sub)}
+.guard{margin-top:12px;border-left:3px solid var(--rust);padding-left:14px;color:var(--rust)}
+.metric{margin-bottom:14px}
+.group{padding:9px 0;break-inside:avoid}
+.group .number{font-weight:650;font-size:1.45rem;line-height:1.45}
+.track{height:9px;margin:9px 0 4px;background:#e9efef;border-radius:2px}
+.bar{height:100%;background:var(--teal);border-radius:2px}
+.group:first-child .bar{background:#607c85}
+.rows{display:grid;gap:10px;margin-top:15px}
+.pair{background:var(--tint);padding:16px 20px;align-items:center;break-inside:avoid;border-radius:5px;line-height:1.55}
+.pair strong{display:block;font-size:1.6rem;color:var(--teal);letter-spacing:-.02em}
+.pair small{font-size:.88rem;font-weight:500;margin-left:4px}
+.finding{font-weight:650}
+.notes{margin-top:12px;font-size:.89rem;color:var(--sub)}
+dl>div,.step{display:grid;grid-template-columns:7rem minmax(0,1fr);gap:6px 18px;padding:6px 0;break-inside:avoid}
+dt{color:var(--sub);font-size:.92rem}
+.step{grid-template-columns:7rem minmax(0,1fr) auto;align-items:baseline;border-bottom:1px solid var(--line);padding:10px 0}
+.step:last-child{border-bottom:none}
+.step time{font-size:.86rem;color:var(--sub)}
+footer{margin-top:26px;border-top:1px solid var(--line);padding-top:16px}
+@media(max-width:640px){
+  main{margin:0}body{font-size:15px}.summary{margin-top:20px}
+  .step,dl>div{display:block}
+  .step time,.step span,.pair>div{display:block}
+  .group .row{align-items:flex-start}.group .number{font-size:1.25rem}
+  .pair{padding:14px 16px;display:grid}.meta{line-height:1.55}
+}
+@media print{
+  @page{size:A4;margin:13mm 15mm}
+  *{print-color-adjust:exact}html,body{background:white;font-size:10pt;line-height:1.5}
+  main{max-width:none;padding:0;margin:0;border:none}.summary,section,footer{margin-top:14px}
+  .heading{padding-bottom:5px;margin-bottom:6px;break-after:avoid}
+  .group,.step,dl>div{padding:4px 0}.pair{padding:9px 14px}.rows{margin-top:10px}
+  h1{font-size:20pt}header,h1,h2,.metric{break-after:avoid}
+}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div><strong class="brand">abflow</strong>A/B テスト報告書</div>
+  {{if .Synthetic}}<div class="simulation">合成データによるシミュレーション</div>{{end}}
+</header>
+<div class="summary">
+  <div class="phase">{{.Phase}}</div>
+  <h1>{{.Title}}</h1>
+  {{with .Goal}}<p class="goal"><strong>目的　</strong>{{.}}</p>{{end}}
+  <p class="explanation">{{.Explanation}}</p>
+  {{with .Guardrail}}<p class="guard">{{.}}</p>{{end}}
+</div>
+{{if .Groups}}
+<section>
+  <div class="heading"><h2>主指標の結果</h2><span class="meta">{{.Direction}}</span></div>
+  <p class="metric">{{.Metric}}</p>
+  <div>
+  {{range .Groups}}
+    <div class="group">
+      <div class="row"><div><strong>{{.Label}}</strong>{{if .N}}　<span class="meta">{{.N}}</span>{{end}}</div>
+      <div>{{if $.Adjusted}}<span class="meta">調整前 {{.Observed}}　調整後 </span><span class="number">{{.Adjusted}}</span>{{else}}<span class="number">{{.Observed}}</span>{{end}}</div></div>
+      {{if and $.Binary (not $.Adjusted)}}<div class="track" aria-hidden="true"><div class="bar" style="width:{{.Width}}%"></div></div>{{end}}
+    </div>
+  {{end}}
+  </div>
+  <div class="rows">
+  {{range .Pairs}}
+    <div class="pair">
+      <div><span class="meta">{{.Contrast}}{{if $.Adjusted}}　調整後{{end}}</span><strong>{{.Difference}}{{if $.Binary}}<small>ポイント</small>{{end}}</strong></div>
+      <div><p class="finding">{{.Finding}}</p>
+      {{if .Interval}}<div class="meta">{{$.Confidence}}信頼区間　{{.Interval}}{{if $.Binary}} ポイント{{end}}</div>{{end}}
+      <div class="meta">両側 p 値　{{.P}}{{if $.Alpha}}　判定基準　{{$.Alpha}}{{end}}</div></div>
+    </div>
+  {{end}}
+  </div>
+  {{with .Adjustment}}<p class="notes">{{.}}</p>{{end}}
+  {{if .Alpha}}<p class="notes">区間は今回の判定基準に合わせた差の推定範囲です。判定には丸める前の数値を使います。</p>{{end}}
+</section>
+{{end}}
+<section>
+  <div class="heading"><h2>実験の概要</h2></div>
+  <dl>
+    <div><dt>対象者</dt><dd>{{.Population}}</dd></div>
+    {{if not .Groups}}<div><dt>主指標</dt><dd>{{.Metric}} ／ {{.Direction}}</dd></div>{{end}}
+    <div><dt>開始日時</dt><dd>{{.Start}}</dd></div>
+    {{with .Cutoff}}<div><dt>今回の集計終了</dt><dd>{{.}}</dd></div>{{end}}
+    <div><dt>当初の計画</dt><dd>{{.Schedule}}<br>本分析の予定日時は {{.End}} です。{{if .Early}}早期終了のため実施しません。{{end}}</dd></div>
+  </dl>
+</section>
+{{if .Steps}}
+<section>
+  <div class="heading"><h2>判定の経過</h2><span class="meta">日時は各集計の終了時点</span></div>
+  {{range .Steps}}<div class="step"><strong>{{.Stage}}</strong><time>{{.Time}}</time><span>{{.Result}}</span></div>{{end}}
+</section>
+{{end}}
+<footer>
+  <strong>{{.Method}}</strong>　{{.Design}}
+  {{if .Synthetic}}<p class="simulation">この報告書は動作確認用です。実際のお客様への効果は検証していません。</p>{{end}}
+</footer>
+</main>
+</body>
+</html>

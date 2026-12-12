@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -52,6 +53,26 @@ func TestCompletedExperiment(t *testing.T) {
 	var status abflow.State
 	if err := json.Unmarshal([]byte(raw), &status); err != nil || len(status.Reports) != 3 || !strings.Contains(status.Reports[2].Reason, "勝者を確定できません") {
 		t.Errorf("expected a conclusion for a previously completed experiment: %s %v", raw, err)
+	}
+	send(obj{"id": 4, "method": "tools/call", "params": obj{"name": "ab_report", "arguments": obj{"id": p.ID, "synthetic": true}}})
+	raw = recv()["result"].(obj)["content"].([]any)[0].(obj)["text"].(string)
+	var report abflow.HTMLReport
+	if err := json.Unmarshal([]byte(raw), &report); err != nil || report.Status != abflow.StatusComplete || !report.Synthetic {
+		t.Fatalf("unexpected HTML report: %s %v", raw, err)
+	}
+	if data, err := os.ReadFile(report.Path); err != nil || !strings.Contains(string(data), p.Metric) {
+		t.Fatalf("expected %q in %q: %v", p.Metric, report.Path, err)
+	}
+	for i, args := range []obj{
+		{}, {"id": "bad/id"}, {"id": "missing"},
+		{"id": p.ID, "path": "other.html"},
+		{"id": p.ID, "synthetic": "true"},
+		{"id": p.ID, "synthetic": nil},
+	} {
+		send(obj{"id": 5 + i, "method": "tools/call", "params": obj{"name": "ab_report", "arguments": args}})
+		if result := recv()["result"].(obj); result["isError"] != true {
+			t.Fatalf("ab_report accepted invalid arguments %v: %v", args, result)
+		}
 	}
 	saved, err := s.Load(p.ID)
 	if err != nil || saved.Reports[2].Reason != "" {

@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -87,6 +89,29 @@ func TestCLISubcommands(t *testing.T) {
 	}
 }
 
+func TestCLIReport(t *testing.T) {
+	dir := t.TempDir()
+	st := seedExperiment(t, dir)
+	for _, synthetic := range []bool{false, true} {
+		args := []string{"-state", dir, "report", st.Plan.ID.String()}
+		if synthetic {
+			args = append(args, "--synthetic")
+		}
+		var out bytes.Buffer
+		if err := run(args, t.TempDir(), strings.NewReader(""), &out); err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(out.Bytes(), &got); err != nil || len(got) != 3 || got["status"] != string(st.Status) || got["synthetic"] != synthetic {
+			t.Fatalf("unexpected report output: %s %v", out.String(), err)
+		}
+		path, _ := got["path"].(string)
+		if file, err := os.Stat(path); err != nil || !file.Mode().IsRegular() || file.Size() == 0 || filepath.Ext(path) != ".html" {
+			t.Fatalf("expected an HTML file at %q: %v", path, err)
+		}
+	}
+}
+
 func TestCLIErrors(t *testing.T) {
 	dir := t.TempDir()
 	seedExperiment(t, dir)
@@ -98,6 +123,11 @@ func TestCLIErrors(t *testing.T) {
 		{"status"},
 		{"status", "bad/id"},
 		{"status", "missing"},
+		{"report"},
+		{"report", "bad/id"},
+		{"report", "missing"},
+		{"report", "exp1", "other.html"},
+		{"report", "exp1", "--synthetic", "other.html"},
 		{"sql", "exp1"},
 		{"sql", "bad/id", "users", "ab"},
 		{"sql", "exp1", "bad;table", "ab"},
