@@ -2,6 +2,7 @@ package abflow
 
 import (
 	"bytes"
+	"cmp"
 	_ "embed"
 	"fmt"
 	"html/template"
@@ -65,6 +66,7 @@ type reportPage struct {
 	Phase, Title, Explanation, Guardrail                string
 	Start, Cutoff, End, Schedule                        string
 	Alpha, Confidence, Adjustment                       string
+	PairNote                                            string
 	Synthetic, Binary, Adjusted, Early                  bool
 	Groups                                              []groupRow
 	Pairs                                               []pairRow
@@ -160,6 +162,22 @@ func reportPValue(p float64) string {
 	return fmt.Sprintf("%.5g", p)
 }
 
+func comparisonMetric(metric string) string {
+	if metric == SalesKPI || strings.HasPrefix(metric, SalesKPI+"（") {
+		return SalesKPI
+	}
+	name, definition, _ := strings.Cut(metric, "（")
+	if name == RetentionKPI {
+		switch {
+		case strings.HasSuffix(definition, "再訪した割合）"):
+			return "再訪率"
+		case strings.HasSuffix(definition, "再購入した割合）"):
+			return "再購入率"
+		}
+	}
+	return cmp.Or(name, metric)
+}
+
 func (v *reportPage) addResults(p Plan, r Report) error {
 	if len(r.Means) != p.Groups || len(r.Comparisons) != p.Pairs() || (r.CUPED != nil && len(r.CUPED.AdjustedMeans) != p.Groups) {
 		return fmt.Errorf("保存されたグループ数と比較結果が計画に一致しません")
@@ -210,18 +228,22 @@ func (v *reportPage) addResults(p Plan, r Report) error {
 		}
 		return fmt.Sprintf("%+.2f", x)
 	}
+	metric := comparisonMetric(p.Metric)
 	for _, c := range r.Comparisons {
 		if !c.A.Valid(p.Groups) || !c.B.Valid(p.Groups) || c.A >= c.B {
 			return fmt.Errorf("保存された比較対象が不正です")
 		}
 		a, b := v.Groups[c.A].Label, v.Groups[c.B].Label
-		row := pairRow{Contrast: b + " − " + a, Difference: delta(c.Difference), P: reportPValue(c.P), Finding: "有意差を確認できません"}
+		row := pairRow{Contrast: b + " − " + a, Difference: delta(c.Difference), P: reportPValue(c.P), Finding: metric + "に有意差を確認できませんでした。"}
 		if c.Significant {
-			winner := a
+			group, direction := a, "高い"
 			if p.Direction.IsBetter(c.Difference) {
-				winner = b
+				group = b
 			}
-			row.Finding = winner + "のほうが優れています"
+			if p.Direction == DirectionLower {
+				direction = "低い"
+			}
+			row.Finding = metric + "は" + group + "のほうが有意に" + direction + "です。"
 		}
 		if r.Alpha > 0 {
 			row.Interval = delta(c.Lower) + " 〜 " + delta(c.Upper)
@@ -289,6 +311,11 @@ func buildReport(st State, synthetic bool) (reportPage, error) {
 	}
 	v.describe(st, last)
 	if st.Status == StatusComplete || st.Status == StatusLook1Done {
+		if st.Status == StatusLook1Done {
+			v.PairNote = "中間判定の結果です。本分析まで実験を続けます。"
+		} else if g := cmp.Or(p.SalesGuardrail, last.SalesGuardrail); g != nil {
+			v.PairNote = fmt.Sprintf("対象者1人あたりの売上の減少率が現行版比で%g%%以内かは未確認です。採用判断は保留です。", g.MaxDeclinePercent)
+		}
 		if !last.Cutoff.IsZero() {
 			v.Cutoff = DisplayTime(last.Cutoff)
 		}
