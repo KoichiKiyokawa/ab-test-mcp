@@ -50,16 +50,21 @@ func TestHTMLReportUsesOnlySavedAggregates(t *testing.T) {
 	}
 	first := read(result.Path)
 	source := string(first)
-	for _, secret := range []string{p.ID.String(), p.Database, string(p.Salt), string(p.ObservedTable), string(p.HistoricalTable), r.Reason, r.DataSHA, st.PlanSHA, "<img", "<script", "ZgotmplZ", "<link ", "<iframe"} {
+	for _, secret := range []string{p.ID.String(), p.Database, string(p.Salt), string(p.ObservedTable), string(p.HistoricalTable), r.Reason, r.DataSHA, st.PlanSHA, "<img", "<script", "ZgotmplZ", "<link ", "<iframe", `class="track"`, `class="bar"`, "100人あたり約"} {
 		if strings.Contains(source, secret) {
 			t.Errorf("unexpected private field or active content %q", secret)
 		}
 	}
 	visible := html.UnescapeString(source)
-	for _, want := range []string{"合成データ", p.Goal, p.Population, p.Metric, "低いほど良い", "中間判定で早期終了", "B（変更版）が優位", "100人あたり約20.0人少なく", "200人中60人", "200人中20人", "30.00%", "10.00%", "-20.00", "ポイント", "-30.90 〜 -9.10", "0.00516579", "早期終了のため実施しません", "default-src 'none'"} {
+	for _, want := range []string{"合成データ", p.Goal, p.Population, p.Metric, "低いほど良い", "中間判定で早期終了", "入力エラー率が20.00ポイント低下",
+		"<table", "対象者", "該当者", "割合", "200人", "60人", "20人", "30.00%", "10.00%", "-30.90 〜 -9.10",
+		"信頼区間", "両側 p 値", "判定基準", "0.00516579", "早期終了のため実施しません", "default-src 'none'"} {
 		if !strings.Contains(visible, want) {
 			t.Errorf("missing %q", want)
 		}
+	}
+	if strings.Contains(visible, " → ") || strings.Contains(visible, "が優位です") || strings.Count(visible, "30.00%") != 1 || strings.Count(visible, "10.00%") != 1 {
+		t.Fatal("結果の割合や結論を重複表示しています")
 	}
 	next, err := s.ExportHTML(p.ID, true)
 	if err != nil || next != result || !bytes.Equal(read(next.Path), first) || !bytes.Equal(read(stateFile), before) {
@@ -95,7 +100,7 @@ func TestReportPhasesAndGuardrail(t *testing.T) {
 		{StatusAAFailed, []Report{failed}, "偏り", 0},
 		{StatusStopped, []Report{aa, stopped}, "比率", 0},
 		{StatusLook1Done, []Report{aa, interim}, "続けます", 1},
-		{StatusComplete, []Report{aa, interim, last}, "勝者は確定していません", 1},
+		{StatusComplete, []Report{aa, interim, last}, "有意差を確認できませんでした", 1},
 	} {
 		t.Run(string(tc.status), func(t *testing.T) {
 			page, err := buildReport(State{Plan: p, Status: tc.status, Reports: tc.reports}, false)
@@ -110,7 +115,7 @@ func TestReportPhasesAndGuardrail(t *testing.T) {
 	p.SalesGuardrail = &SalesGuardrail{MaxDeclinePercent: 2}
 	p.Sequential = nil
 	page, err := buildReport(State{Plan: p, Status: StatusComplete, Reports: []Report{aa, interim, last}}, false)
-	if err != nil || !strings.Contains(page.Guardrail, "2%以内") || !strings.Contains(page.Title, "保留") || !strings.Contains(page.Method, "旧計画") {
+	if err != nil || !strings.Contains(page.PairNote, "2%以内") || !strings.Contains(page.Title, "保留") || !strings.Contains(page.Method, "旧計画") {
 		t.Fatal(page, err)
 	}
 	last.Comparisons[0].B = 3
