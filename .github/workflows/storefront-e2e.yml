@@ -20,15 +20,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: actions/setup-node@v7.2.0
+      - uses: pnpm/setup@v3.2.0
         with:
-          node-version: 24
+          working-directory: sample
+          runtime: node@24
+          require-lockfile: true
 
-      - name: Install dependencies
-        run: |
-          npm install --global pnpm@12.24.0
-          pnpm install --frozen-lockfile
-          pnpm exec playwright install --with-deps chromium
+      - name: Install Chromium
+        run: pnpm exec playwright install --with-deps chromium
 
       - name: Run E2E tests
         run: pnpm test:e2e
