@@ -47,8 +47,9 @@ type Plan struct {
 	Candidates      []Candidate    `json:"candidates,omitempty"`
 	HistoricalSHA   string         `json:"historical_sha256,omitempty"`
 
-	SalesGuardrail *SalesGuardrail   `json:"sales_guardrail,omitempty"`
-	Sequential     *SequentialDesign `json:"sequential,omitempty"`
+	SalesGuardrail      *SalesGuardrail   `json:"sales_guardrail,omitempty"`
+	Sequential          *SequentialDesign `json:"sequential,omitempty"`
+	DailyValuesRequired bool              `json:"daily_values_required,omitempty"`
 }
 
 // SalesGuardrail is a decision criterion reviewed separately from the primary metric.
@@ -160,6 +161,8 @@ type Report struct {
 	Reason            string        `json:"reason,omitempty"`
 
 	SalesGuardrail *SalesGuardrail `json:"sales_guardrail_pending_review,omitempty"`
+	Daily          []DailyPoint    `json:"daily,omitempty"`
+	DailyAnalysis  *DailyAnalysis  `json:"daily_analysis,omitempty"`
 }
 
 func (r Report) decisionReason(p Plan) string {
@@ -198,12 +201,13 @@ func (r Report) decisionReason(p Plan) string {
 }
 
 type State struct {
-	Version  int              `json:"version"`
-	Plan     Plan             `json:"plan"`
-	PlanSHA  string           `json:"plan_sha256"`
-	Status   ExperimentStatus `json:"status"`
-	Reports  []Report         `json:"reports"`
-	FirstIDs []string         `json:"first_look_id_sha256,omitempty"`
+	Version       int              `json:"version"`
+	Plan          Plan             `json:"plan"`
+	PlanSHA       string           `json:"plan_sha256"`
+	Status        ExperimentStatus `json:"status"`
+	Reports       []Report         `json:"reports"`
+	FirstIDs      []string         `json:"first_look_id_sha256,omitempty"`
+	FirstDailySHA string           `json:"first_look_daily_sha256,omitempty"`
 }
 
 type Store struct {
@@ -298,6 +302,9 @@ func (st State) ValidateState() error {
 	if !ok {
 		return fmt.Errorf("inconsistent state")
 	}
+	if st.Plan.DailyValuesRequired && (st.Status == StatusLook1Done) != (st.FirstDailySHA != "") {
+		return fmt.Errorf("中間判定の日別データの照合情報と実験の進行状況が一致しません。")
+	}
 	for i, v := range r {
 		if v.Stage != reportOrder[i] {
 			return fmt.Errorf("invalid report order")
@@ -351,6 +358,7 @@ func (s Store) Register(p Plan) (State, error) {
 
 func (s Store) register(p Plan, prepare func(Plan) error) (State, error) {
 	var st State
+	p.DailyValuesRequired = true
 	if p.Sequential == nil {
 		p.Sequential = newSequentialDesign(p.Pairs())
 	}
@@ -438,9 +446,11 @@ func (st State) Next(now time.Time) (AnalysisStage, time.Time, error) {
 }
 
 type Dataset struct {
-	Groups []stats.BivariateMoments
-	IDs    []string
-	SHA    string
+	Groups        []stats.BivariateMoments
+	IDs           []string
+	SHA           string
+	Daily         []DailyPoint
+	firstDailySHA string
 }
 
 func ReadData(b []byte, p Plan, stage AnalysisStage) (Dataset, error) {
@@ -463,9 +473,22 @@ func ReadData(b []byte, p Plan, stage AnalysisStage) (Dataset, error) {
 		want = append(want, "pre_metric")
 	}
 	actualIdx := -1
+	var daily *dailySummary
+	dailyIdx := -1
 	if !stage.IsHistorical() {
 		actualIdx = len(want)
 		want = append(want, "actual_group")
+		if p.DailyValuesRequired {
+			if p.Look1Days <= 0 || p.Look1Days > p.snapshotDays(stage) {
+				return d, fmt.Errorf("invalid look schedule")
+			}
+			dailyIdx = len(h) - 1
+			if dailyIdx < 0 || h[dailyIdx] != "daily_values" {
+				return d, missingDailyValues(p, stage)
+			}
+			h = h[:dailyIdx]
+			daily = newDailySummary(p, stage)
+		}
 	}
 	if len(h) != len(want) && len(h) != len(want)+1 {
 		return d, fmt.Errorf("expected columns %v and optional expected_group", want)
@@ -522,12 +545,21 @@ func ReadData(b []byte, p Plan, stage AnalysisStage) (Dataset, error) {
 			}
 		}
 		d.Groups[g].Add(y, x)
-		d.IDs = append(d.IDs, Digest([]byte(string(p.Salt)+":id:"+string(uid))))
+		id := Digest([]byte(string(p.Salt) + ":id:" + string(uid)))
+		d.IDs = append(d.IDs, id)
+		if daily != nil {
+			if err := daily.add(id, g, d.Groups[g].N, y, v[dailyIdx]); err != nil {
+				return d, fmt.Errorf("%d行目の daily_values を確認してください。%w", row, err)
+			}
+		}
 	}
 	if len(d.IDs) == 0 {
 		return d, fmt.Errorf("empty dataset")
 	}
 	sort.Strings(d.IDs)
+	if daily != nil {
+		daily.finish(&d)
+	}
 	return d, nil
 }
 
@@ -679,6 +711,15 @@ func Analyze(p Plan, d Dataset, stage AnalysisStage, cut, now time.Time) (Report
 		r.WorseThanControl = nil
 		return r, nil
 	}
+	// Use the same event fractions as the daily summaries for display. The
+	// inference above still uses the original, possibly adjusted, moments.
+	if len(d.Daily) > 0 && p.MetricType == MetricBinary {
+		for g, m := range d.Groups {
+			r.Means[g] = float64(m.Ones) / float64(m.N)
+		}
+	}
+	r.Daily = d.Daily
+	r.DailyAnalysis = analyzeDays(p, r)
 	r.decide(p, wins)
 	return r, nil
 }
@@ -720,6 +761,9 @@ func (s Store) run(id ExperimentID, stage AnalysisStage, cut time.Time, read fun
 	if err != nil {
 		return r, err
 	}
+	if stage == AnalysisLook2 && st.Plan.DailyValuesRequired && d.firstDailySHA != st.FirstDailySHA {
+		return r, fmt.Errorf("本分析の daily_values で、最初の%d日間の対象者または日別の値が中間判定時と一致しません。割付前の日は NULL にし、中間判定と同じデータを含めてください。", st.Plan.Look1Days)
+	}
 	if stage == AnalysisLook2 && !containsAll(d.IDs, st.FirstIDs) {
 		return r, fmt.Errorf("look2 must contain every look1 user")
 	}
@@ -728,10 +772,12 @@ func (s Store) run(id ExperimentID, stage AnalysisStage, cut time.Time, read fun
 		return Report{}, err
 	}
 	st.Reports = append(st.Reports, r)
+	st.FirstDailySHA = ""
 	switch r.Outcome {
 	case OutcomeContinue:
 		st.Status = StatusLook1Done
 		st.FirstIDs = d.IDs
+		st.FirstDailySHA = d.firstDailySHA
 	case OutcomeAAPassed:
 		st.Status = StatusAAPassed
 		st.FirstIDs = nil
@@ -754,6 +800,7 @@ func (s Store) run(id ExperimentID, stage AnalysisStage, cut time.Time, read fun
 func (s Store) PublicStatus(id ExperimentID) (State, error) {
 	st, err := s.Load(id)
 	st.FirstIDs = nil
+	st.FirstDailySHA = ""
 	if err == nil && st.Status == StatusAAFailed {
 		// Older reports stored an English reason. Leave the saved snapshot intact.
 		r := &st.Reports[0]

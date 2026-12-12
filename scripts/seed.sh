@@ -12,7 +12,7 @@ Usage:
       (plus empty `observed` & `observed_cvr` tables) in a DuckDB database.
 
   scripts/seed.sh observed [options]
-      Populate realistic cumulative look1 & look2 rows into an `observed` table
+      Populate cumulative look1 & look2 rows with daily values in an `observed` table
       matching abflow's exact SHA-256 assignment formula.
 
 Options for `init` (default command):
@@ -236,6 +236,7 @@ CREATE TABLE observed (
     metric DOUBLE NOT NULL,
     pre_metric DOUBLE,
     actual_group INTEGER NOT NULL,
+    daily_values DOUBLE[],
     PRIMARY KEY (duration_days, cutoff_at, user_id)
 );
 
@@ -266,6 +267,7 @@ CREATE TABLE observed_cvr (
     metric DOUBLE NOT NULL,
     pre_metric DOUBLE,
     actual_group INTEGER NOT NULL,
+    daily_values DOUBLE[],
     PRIMARY KEY (duration_days, cutoff_at, user_id)
 );
 
@@ -451,10 +453,13 @@ CREATE TABLE IF NOT EXISTS ${quoted_table} (
     PRIMARY KEY (duration_days, cutoff_at, user_id)
 );
 
+-- Databases initialized before daily reporting may still contain other experiments.
+ALTER TABLE ${quoted_table} ADD COLUMN IF NOT EXISTS daily_values DOUBLE[];
+
 -- Remove existing rows for these exact cutoffs so re-running is idempotent
 DELETE FROM ${quoted_table}
-WHERE (duration_days = ${look1_days} AND cutoff_at = TIMESTAMPTZ '${start}' + INTERVAL '${look1_days} days')
-   OR (duration_days = ${days} AND cutoff_at = TIMESTAMPTZ '${start}' + INTERVAL '${days} days');
+WHERE (duration_days = ${look1_days} AND cutoff_at = TIMESTAMPTZ '${start}' + ${look1_days} * INTERVAL '24 hours')
+   OR (duration_days = ${days} AND cutoff_at = TIMESTAMPTZ '${start}' + ${days} * INTERVAL '24 hours');
 
 CREATE TEMP TABLE _lifts (grp INTEGER, lift DOUBLE);
 INSERT INTO _lifts VALUES ${lift_values};
@@ -545,33 +550,51 @@ metrics AS (
             ELSE 0.0
         END AS m_p2
     FROM filtered
+),
+purchase_days AS (
+    -- Place each period's purchase on or after arrival without changing the seeded draws.
+    SELECT *,
+        CASE WHEN first_seen_day < ${look1_days} THEN
+            first_seen_day + hash('purchase 1', user_id) % (${look1_days} - first_seen_day)
+        END AS day_p1,
+        greatest(first_seen_day, ${look1_days})
+            + hash('purchase 2', user_id) % (${days} - greatest(first_seen_day, ${look1_days})) AS day_p2
+    FROM metrics
 )
-SELECT * FROM metrics;
+SELECT *,
+    list_transform(range(${days}), lambda day: CASE
+        WHEN day < first_seen_day THEN NULL
+        WHEN day = day_p1 THEN m_p1
+        WHEN day = day_p2 THEN m_p2
+        ELSE 0.0 END) AS daily_values
+FROM purchase_days;
 
 -- Insert look1 (cumulative 0 .. look1_days)
-INSERT INTO ${quoted_table} (duration_days, cutoff_at, user_id, metric, pre_metric, actual_group)
+INSERT INTO ${quoted_table} (duration_days, cutoff_at, user_id, metric, pre_metric, actual_group, daily_values)
 SELECT
     ${look1_days},
-    TIMESTAMPTZ '${start}' + INTERVAL '${look1_days} days',
+    TIMESTAMPTZ '${start}' + ${look1_days} * INTERVAL '24 hours',
     user_id,
     m_p1,
     pre_metric,
-    actual_group
+    actual_group,
+    daily_values[1:${look1_days}]
 FROM _obs_users
 WHERE first_seen_day < ${look1_days};
 
 -- Insert look2 (cumulative 0 .. look2_days; superset of look1 users)
-INSERT INTO ${quoted_table} (duration_days, cutoff_at, user_id, metric, pre_metric, actual_group)
+INSERT INTO ${quoted_table} (duration_days, cutoff_at, user_id, metric, pre_metric, actual_group, daily_values)
 SELECT
     ${days},
-    TIMESTAMPTZ '${start}' + INTERVAL '${days} days',
+    TIMESTAMPTZ '${start}' + ${days} * INTERVAL '24 hours',
     user_id,
     CASE
         WHEN '${metric_type}' = 'binary' THEN least(1.0, m_p1 + m_p2)
         ELSE round(m_p1 + m_p2, 2)
     END,
     pre_metric,
-    actual_group
+    actual_group,
+    daily_values
 FROM _obs_users;
 
 DROP TABLE _obs_users;
@@ -590,8 +613,8 @@ SELECT
     round(stddev_samp(metric), 4) AS sd,
     round(corr(metric, pre_metric), 3) AS corr_pre
 FROM ${quoted_table}
-WHERE (duration_days = ${look1_days} AND cutoff_at = TIMESTAMPTZ '${start}' + INTERVAL '${look1_days} days')
-   OR (duration_days = ${days} AND cutoff_at = TIMESTAMPTZ '${start}' + INTERVAL '${days} days')
+WHERE (duration_days = ${look1_days} AND cutoff_at = TIMESTAMPTZ '${start}' + ${look1_days} * INTERVAL '24 hours')
+   OR (duration_days = ${days} AND cutoff_at = TIMESTAMPTZ '${start}' + ${days} * INTERVAL '24 hours')
 GROUP BY duration_days, cutoff_at, actual_group
 ORDER BY duration_days, actual_group;
 "

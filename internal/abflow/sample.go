@@ -67,14 +67,22 @@ func seedSampleObservations(p Plan) error {
 	}
 	_, err = runDuck(p.Database, fmt.Sprintf(`CREATE TABLE observed_cvr AS
 		WITH users AS (
-		    SELECT i, 'o' || i AS user_id FROM range(%d * 8000) AS r(i)
+		    SELECT i, 'o' || i AS user_id, i // 8000 AS first_seen_day
+		    FROM range(%d * 8000) AS r(i)
 		), assigned AS (
 		    SELECT *, %s AS actual_group FROM users
+		), purchases AS (
+		    SELECT *, (hash('sample purchase', i) %% 1000 < 100 + 10 * actual_group)::DOUBLE AS metric
+		    FROM assigned
 		)
-		SELECT days::INTEGER AS duration_days, cutoff_at, user_id,
-		       (hash('sample purchase', i) %% 1000 < 100 + 10 * actual_group)::DOUBLE AS metric, actual_group
-		FROM assigned JOIN (VALUES (%d, TIMESTAMPTZ '%s'), (%d, TIMESTAMPTZ '%s')) AS cuts(days, cutoff_at)
-		ON i < days * 8000`, p.Look2Days, group,
+		SELECT days::INTEGER AS duration_days, cutoff_at, user_id, metric, actual_group,
+		       -- Buyers convert on arrival and may buy again on subsequent days.
+		       list_transform(range(days), lambda day: CASE
+		           WHEN day < first_seen_day THEN NULL
+		           WHEN day = first_seen_day OR hash('sample repeat', i, day) %% 10 = 0 THEN metric
+		           ELSE 0.0 END) AS daily_values
+		FROM purchases JOIN (VALUES (%d, TIMESTAMPTZ '%s'), (%d, TIMESTAMPTZ '%s')) AS cuts(days, cutoff_at)
+		ON first_seen_day < days`, p.Look2Days, group,
 		p.Look1Days, p.Cut(Look1).Format(time.RFC3339Nano), p.Look2Days, p.Cut(Look2).Format(time.RFC3339Nano)))
 	return err
 }

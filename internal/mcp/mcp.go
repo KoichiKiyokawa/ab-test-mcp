@@ -404,6 +404,9 @@ func Serve(s abflow.Store, in io.Reader, out io.Writer) error {
 								msg += "登録した指標の条件を満たす人は1、それ以外の対象者は0です。"
 							}
 							msg += "値が0の人も必ず含めてください。登録条件と一致するDuckDBテーブルを確認してください。"
+							if stage != abflow.AnalysisAA && st.Plan.DailyValuesRequired {
+								msg += "\n日別の値（daily_values）を開始から今回の集計終了まで、24時間ごとに並べてください。日別の差は考察に使い、検定は追加しません。"
+							}
 							if stage == abflow.AnalysisLook1 {
 								msg += "\n" + sequentialSummary(st.Plan)
 							} else if stage == abflow.AnalysisLook2 && st.Plan.Sequential != nil {
