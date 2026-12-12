@@ -7,7 +7,6 @@ const assignmentInput = v.object({ user_id: v.pipe(v.string(), v.regex(/\P{White
 const buckets = 10_000n;
 
 export const POST = defineHandler(async (c) => {
-  c.header("Cache-Control", "no-store");
   const input = v.safeParse(assignmentInput, await c.req.json().catch(() => undefined));
   if (!input.success) return c.json({ error: "user_id must be a non-blank string" }, 400);
   const { user_id: userId } = input.output;
