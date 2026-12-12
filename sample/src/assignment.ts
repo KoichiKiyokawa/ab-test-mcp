@@ -16,11 +16,15 @@ function getVisitorID() {
   return visitorID;
 }
 
-export async function getHomeGroup(): Promise<0 | 1> {
+export function getHomeGroup() {
+  return getGroup("home-cta");
+}
+
+export async function getGroup(placement: string): Promise<0 | 1> {
   try {
     const assignment = await fetch("/api/assignment", {
       method: "POST",
-      body: { user_id: getVisitorID() },
+      body: { user_id: getVisitorID(), placement },
       timeout: 3000,
     });
     return assignment.group === 1 ? 1 : 0;

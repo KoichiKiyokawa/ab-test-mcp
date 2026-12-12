@@ -4,6 +4,7 @@ import { defineHandler } from "void/handler";
 import { abTestAssignments, abTestExperiments } from "../../db/schema";
 
 const assignmentInput = v.object({
+  placement: v.optional(v.pipe(v.string(), v.regex(/\P{White_Space}/u, "placement must be a non-blank string")), "home-cta"),
   user_id: v.pipe(v.string(), v.regex(/\P{White_Space}/u, "user_id must be a non-blank string")),
 });
 const buckets = 10_000n;
@@ -12,7 +13,7 @@ export const POST = defineHandler.withValidator({ body: assignmentInput })(async
   const { user_id: userId } = body;
   const now = Date.now();
   const experiment = await db.select().from(abTestExperiments).where(and(
-    eq(abTestExperiments.placement, "home-cta"),
+    eq(abTestExperiments.placement, body.placement),
     eq(abTestExperiments.active, true),
     eq(abTestExperiments.groupCount, 2),
     lte(abTestExperiments.startsAt, now),
