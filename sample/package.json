@@ -9,13 +9,13 @@
   "scripts": {
     "dev": "vite",
     "check": "tsc --noEmit",
-    "build": "tsc --noEmit && vite build --mode storefront && vite build",
+    "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "start": "node dist/ssr/index.js",
+    "db:migrate": "void db migrate",
+    "db:demo": "void db execute --file db/demo.sql",
     "test:e2e": "pnpm build && playwright test"
   },
   "dependencies": {
-    "@hono/node-server": "^2.1.11",
     "@solidjs/router": "2.0.1",
     "@solidjs/web": "2.0.5",
     "solid-js": "2.0.5",
