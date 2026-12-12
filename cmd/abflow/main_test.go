@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"image"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,7 +14,7 @@ import (
 	"abflow/internal/abflow"
 )
 
-func seedExperiment(t *testing.T, dir string) abflow.State {
+func seedExperiment(t *testing.T, dir string, groups int) abflow.State {
 	t.Helper()
 	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 	store := abflow.Store{Dir: dir, Now: func() time.Time { return now }}
@@ -22,7 +24,7 @@ func seedExperiment(t *testing.T, dir string) abflow.State {
 		Population:      "all",
 		MetricType:      abflow.MetricMean,
 		Direction:       abflow.DirectionHigher,
-		Groups:          3,
+		Groups:          groups,
 		MinN:            30,
 		Start:           now.Add(24 * time.Hour),
 		Look1Days:       4,
@@ -46,7 +48,7 @@ func seedExperiment(t *testing.T, dir string) abflow.State {
 
 func TestCLISubcommands(t *testing.T) {
 	dir := t.TempDir()
-	st := seedExperiment(t, dir)
+	st := seedExperiment(t, dir, 3)
 
 	// status
 	var out bytes.Buffer
@@ -92,7 +94,7 @@ func TestCLISubcommands(t *testing.T) {
 
 func TestCLIReport(t *testing.T) {
 	dir := t.TempDir()
-	st := seedExperiment(t, dir)
+	st := seedExperiment(t, dir, 3)
 	for _, synthetic := range []bool{false, true} {
 		args := []string{"-state", dir, "report", st.Plan.ID.String()}
 		if synthetic {
@@ -113,9 +115,39 @@ func TestCLIReport(t *testing.T) {
 	}
 }
 
+func TestCLIReportImages(t *testing.T) {
+	dir := t.TempDir()
+	seedExperiment(t, dir, 2)
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewGray(image.Rect(0, 0, 1, 1))); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "screen capture.png")
+	if err := os.WriteFile(path, buf.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"report", "exp1", "--synthetic", "--image-a", path, "--image-b", path}
+	var out bytes.Buffer
+	if err := run(args, dir, nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	var result abflow.HTMLReport
+	if err := json.Unmarshal(out.Bytes(), &result); err != nil || !result.Synthetic {
+		t.Fatalf("unexpected report: %s %v", out.String(), err)
+	}
+	if data, err := os.ReadFile(result.Path); err != nil || bytes.Count(data, []byte("data:image/png;base64,")) != 2 {
+		t.Fatalf("missing embedded images: %v", err)
+	}
+	other := t.TempDir()
+	seedExperiment(t, other, 3)
+	if err := run(args, other, nil, &out); err == nil {
+		t.Fatal("accepted two images for three groups")
+	}
+}
+
 func TestCLIErrors(t *testing.T) {
 	dir := t.TempDir()
-	seedExperiment(t, dir)
+	seedExperiment(t, dir, 3)
 
 	cases := [][]string{
 		{},
@@ -128,6 +160,11 @@ func TestCLIErrors(t *testing.T) {
 		{"report", "bad/id"},
 		{"report", "missing"},
 		{"report", "exp1", "other.html"},
+		{"report", "exp1", "--image-a"},
+		{"report", "exp1", "--image-a", "", "--image-b", ""},
+		{"report", "exp1", "--image-a", "/tmp/a.png"},
+		{"report", "exp1", "--image-b", "/tmp/b.png"},
+		{"report", "exp1", "--image-c", "/tmp/c.png"},
 		{"report", "exp1", "--synthetic", "other.html"},
 		{"sql", "exp1"},
 		{"sql", "bad/id", "users", "ab"},

@@ -27,6 +27,12 @@ type HTMLReport struct {
 // ExportHTML uses only the saved snapshot. There is no database access and
 // the caller cannot choose a path or inject a template.
 func (s Store) ExportHTML(id ExperimentID, synthetic bool) (HTMLReport, error) {
+	return s.ExportHTMLWithImages(id, synthetic, "", "")
+}
+
+// ExportHTMLWithImages optionally embeds the supplied A and B examples.
+// The images do not participate in the analysis or the saved state.
+func (s Store) ExportHTMLWithImages(id ExperimentID, synthetic bool, imageA, imageB string) (HTMLReport, error) {
 	var result HTMLReport
 	st, err := s.PublicStatus(id)
 	if err != nil {
@@ -36,6 +42,20 @@ func (s Store) ExportHTML(id ExperimentID, synthetic bool) (HTMLReport, error) {
 	page, err := buildReport(st, synthetic)
 	if err != nil {
 		return result, err
+	}
+	if imageA != "" || imageB != "" {
+		if imageA == "" || imageB == "" {
+			return result, fmt.Errorf("A と B の画像を両方指定してください")
+		}
+		if st.Plan.Groups != 2 {
+			return result, fmt.Errorf("画像を指定できるのは 2 群の実験だけです")
+		}
+		if page.ImageA, err = reportImage(imageA); err != nil {
+			return result, fmt.Errorf("A の画像: %w", err)
+		}
+		if page.ImageB, err = reportImage(imageB); err != nil {
+			return result, fmt.Errorf("B の画像: %w", err)
+		}
 	}
 	var buf bytes.Buffer
 	if err := reportTemplate.Execute(&buf, page); err != nil {
@@ -62,6 +82,7 @@ func (s Store) ExportHTML(id ExperimentID, synthetic bool) (HTMLReport, error) {
 // Deliberately exclude IDs, raw reports, free-form internal diagnostics,
 // database metadata, salts and hashes from the template's view of the state.
 type reportPage struct {
+	ImageA, ImageB                                      template.URL
 	Plot                                                *dailyPlot
 	Goal, Population, Metric, Direction, Method, Design string
 	Phase, Title, Explanation, Guardrail                string

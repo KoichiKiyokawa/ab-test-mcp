@@ -23,6 +23,8 @@ const (
 	CmdAssign Command = "assign"
 )
 
+const reportUsage = "report ID [--synthetic] [--image-a /absolute/A.png --image-b /absolute/B.png]"
+
 func main() {
 	if err := runMain(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -47,7 +49,7 @@ func run(rawArgs []string, defaultDir string, in io.Reader, out io.Writer) error
 	}
 	args := flags.Args()
 	if len(args) == 0 {
-		return fmt.Errorf("usage: abflow [-state DIR] serve|status ID|report ID [--synthetic]|sql ID TABLE aa|ab|assign ID aa|ab USER_ID")
+		return fmt.Errorf("usage: abflow [-state DIR] serve|status ID|%s|sql ID TABLE aa|ab|assign ID aa|ab USER_ID", reportUsage)
 	}
 	store := abflow.Store{Dir: *dir}
 	var res any
@@ -70,15 +72,8 @@ func run(rawArgs []string, defaultDir string, in io.Reader, out io.Writer) error
 			return err
 		}
 	case CmdReport:
-		synthetic := len(args) == 3 && args[2] == "--synthetic"
-		if len(args) != 2 && !synthetic {
-			return fmt.Errorf("report ID [--synthetic]")
-		}
-		id, err := abflow.ParseExperimentID(args[1])
-		if err != nil {
-			return err
-		}
-		res, err = store.ExportHTML(id, synthetic)
+		var err error
+		res, err = runReport(store, args[1:])
 		if err != nil {
 			return err
 		}
@@ -140,4 +135,32 @@ func run(rawArgs []string, defaultDir string, in io.Reader, out io.Writer) error
 	enc := json.NewEncoder(out)
 	enc.SetIndent("", "  ")
 	return enc.Encode(res)
+}
+
+func runReport(store abflow.Store, args []string) (abflow.HTMLReport, error) {
+	var empty abflow.HTMLReport
+	if len(args) == 0 {
+		return empty, fmt.Errorf(reportUsage)
+	}
+	id, err := abflow.ParseExperimentID(args[0])
+	if err != nil {
+		return empty, err
+	}
+	flags := flag.NewFlagSet("report", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	synthetic := flags.Bool("synthetic", false, "label synthetic data")
+	var imageA, imageB string
+	for name, path := range map[string]*string{"image-a": &imageA, "image-b": &imageB} {
+		flags.Func(name, "local PNG or JPEG", func(value string) error {
+			if value == "" || *path != "" {
+				return fmt.Errorf("specify exactly one path for %s", name)
+			}
+			*path = value
+			return nil
+		})
+	}
+	if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 0 {
+		return empty, fmt.Errorf(reportUsage)
+	}
+	return store.ExportHTMLWithImages(id, *synthetic, imageA, imageB)
 }

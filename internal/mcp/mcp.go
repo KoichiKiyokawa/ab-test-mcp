@@ -96,8 +96,10 @@ func toolsList() []obj {
 		tool(ToolKPIAdd, "Add a reusable team KPI. For 「KPIを足す」 without details, ask in chat what the user wants to measure, e.g. 「何を測りたいですか？ たとえば『返品したユーザーの割合を減らしたい』です」. Once described, prepare the draft from the conversation and pass it to this tool. Ask one plain-language question in chat if the meaning or desired direction is unclear. The user confirms the proposed KPI once in Japanese.", kpiDraftSchema()),
 		tool(ToolNext, "Run one allowed stage after the user confirms the data. Run look2 only if look1 returned CONTINUE. COMPLETE at either look is terminal. Review saved results using ab_status.", schema(obj{"id": str("Experiment ID")}, "id")),
 		tool(ToolStatus, "Return the persisted experiment plan and completed reports; never calculates a new test.", schema(obj{"id": str("Experiment ID")}, "id")),
-		tool(ToolReport, "Write a local HTML summary of the saved plan and any results at any stage. Returns the file path without rerunning tests or sending data externally.", schema(obj{
+		tool(ToolReport, "Write a local HTML summary of the saved plan and any results at any stage. Returns the file path without rerunning tests or sending data externally. For two groups, optionally provide both local PNG or JPEG paths to embed A and B examples.", schema(obj{
 			"id":        str("Experiment ID"),
+			"image_a":   str("Absolute local path to the A image (current version)"),
+			"image_b":   str("Absolute local path to the B image (changed version)"),
 			"synthetic": obj{"type": "boolean", "description": "Set true only for known synthetic data. Built-in samples are labeled automatically."},
 		}, "id")),
 		tool(ToolSQL, "Generate deterministic DuckDB assignment SQL for a prepared per-user table. No SQL execution.", schema(obj{"id": str("Experiment ID"), "table": str("Source table"), "stage": en("Stage", string(abflow.StageAA), string(abflow.StageAB))}, "id", "table", "stage")),
@@ -334,10 +336,12 @@ func Serve(s abflow.Store, in io.Reader, out io.Writer) error {
 					v, err = s.PublicStatus(a.ID)
 				}
 			case ToolReport:
-				// Default to false when omitted, and reject an explicit JSON null.
+				// Distinguish omitted options from explicit JSON null.
 				x := struct {
 					ID        abflow.ExperimentID `json:"id"`
 					Synthetic *bool               `json:"synthetic"`
+					ImageA    json.RawMessage     `json:"image_a"`
+					ImageB    json.RawMessage     `json:"image_b"`
 				}{Synthetic: new(bool)}
 				if err = strict(call.Args, &x); err != nil {
 					break
@@ -346,7 +350,14 @@ func Serve(s abflow.Store, in io.Reader, out io.Writer) error {
 					err = fmt.Errorf("synthetic must be a boolean")
 					break
 				}
-				v, err = s.ExportHTML(x.ID, *x.Synthetic)
+				var imageA, imageB string
+				if x.ImageA != nil || x.ImageB != nil {
+					if json.Unmarshal(x.ImageA, &imageA) != nil || json.Unmarshal(x.ImageB, &imageB) != nil || imageA == "" || imageB == "" {
+						err = fmt.Errorf("image_a and image_b must both be nonempty strings")
+						break
+					}
+				}
+				v, err = s.ExportHTMLWithImages(x.ID, *x.Synthetic, imageA, imageB)
 			case ToolSQL:
 				var x struct {
 					ID    abflow.ExperimentID    `json:"id"`

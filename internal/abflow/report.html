@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>{{.Title}}｜{{.Metric}}｜abflow</title>
 <style>
 :root{
@@ -96,6 +96,13 @@ footer{border-top:1px solid var(--line);margin-top:24px;padding-top:12px}
   .daily-data td{max-width:7em}
 }
 @media print{.plot svg{height:176px}.daily-data summary{display:none}}
+.context{margin-top:16px}
+.context dl>div{grid-template-columns:4rem minmax(0,1fr)}
+.variants{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
+.variants figcaption{margin-bottom:8px}
+.variants img{display:block;width:100%;height:auto;border:1px solid var(--line)}
+@media(max-width:36rem){.variants{grid-template-columns:1fr}}
+@media print{.variants{grid-template-columns:repeat(2,minmax(0,1fr));break-inside:avoid}.variants img{object-fit:contain;object-position:top;max-height:9cm}}
 </style>
 </head>
 <body>
@@ -112,6 +119,22 @@ footer{border-top:1px solid var(--line);margin-top:24px;padding-top:12px}
   {{with .Explanation}}<p class="explanation">{{.}}</p>{{end}}
   {{with .Guardrail}}<p class="guard">{{.}}</p>{{end}}
 </div>
+<section class="context" aria-label="実験の目的と対象者">
+  <dl>
+    {{with .Goal}}<div><dt>目的</dt><dd>{{.}}</dd></div>{{end}}
+    <div><dt>対象者</dt><dd>{{.Population}}</dd></div>
+    {{if and (not .Groups) (not .AA)}}<div><dt>主指標</dt><dd>{{.Metric}} ／ {{.Direction}}</dd></div>{{end}}
+  </dl>
+</section>
+{{if and .ImageA .ImageB}}
+<section aria-label="比較する画面">
+  {{if .AA}}<p class="notes">以下は実装例です。実験は配信前に停止しました。</p>{{end}}
+  <div class="variants">
+    <figure><figcaption>A（現行版）</figcaption><img src="{{.ImageA}}" alt="現行版の画面"></figure>
+    <figure><figcaption>B（変更版）</figcaption><img src="{{.ImageB}}" alt="変更版の画面"></figure>
+  </div>
+</section>
+{{end}}
 {{with .AA}}
 <section>
   <div class="heading"><h2>過去データの集計</h2><span class="meta">{{$.Metric}}</span></div>
@@ -205,22 +228,24 @@ footer{border-top:1px solid var(--line);margin-top:24px;padding-top:12px}
 </section>
 {{end}}
 {{end}}
+{{if .Groups}}
+<details>
+  <summary>実験計画と検定の詳細</summary>
+{{end}}
+{{if not .AA}}
 <section>
-  <div class="heading"><h2>実験の概要</h2></div>
+  <div class="heading"><h2>実験計画</h2></div>
   <dl>
-    {{with .Goal}}<div><dt>目的</dt><dd>{{.}}</dd></div>{{end}}
-    <div><dt>対象者</dt><dd>{{.Population}}</dd></div>
-    {{if not .AA}}
-    <div><dt>主指標</dt><dd>{{.Metric}}{{if not .Groups}} ／ {{.Direction}}{{end}}</dd></div>
+    {{if .Groups}}<div><dt>主指標</dt><dd>{{.Metric}}</dd></div>{{end}}
     <div><dt>開始日時</dt><dd>{{.Start}}</dd></div>
     {{with .Cutoff}}<div><dt>今回の集計終了</dt><dd>{{.}}</dd></div>{{end}}
     <div><dt>当初の計画</dt><dd>{{.Schedule}} 本分析の予定日時は {{.End}} です。{{if .Early}}早期終了のため実施しません。{{end}}</dd></div>
-    {{end}}
   </dl>
 </section>
+{{end}}
 {{if .Groups}}
-<details>
-  <summary>検定の詳細</summary>
+  <section>
+  <div class="heading"><h2>検定の詳細</h2></div>
   {{range .Pairs}}
     <div class="pair">
       <h3>{{.Contrast}}</h3>
@@ -235,6 +260,7 @@ footer{border-top:1px solid var(--line);margin-top:24px;padding-top:12px}
     </div>
   {{end}}
   <p class="notes">判定は対象期間の全データを用い、表示用に丸める前の値で行いました。{{if .Plot}}日別の差と特定の日を除いた値は、判定に使っていません。{{end}}</p>
+  </section>
 {{end}}
 {{if .Steps}}
 <section>

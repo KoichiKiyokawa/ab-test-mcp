@@ -147,7 +147,8 @@ func TestMCPRegistrationAndTools(t *testing.T) {
 	}
 	reportSchema := tools[i].(obj)["inputSchema"].(obj)
 	fields := reportSchema["properties"].(obj)
-	if len(fields) != 2 || fields["id"].(obj)["type"] != "string" || fields["synthetic"].(obj)["type"] != "boolean" ||
+	if len(fields) != 4 || fields["id"].(obj)["type"] != "string" || fields["synthetic"].(obj)["type"] != "boolean" ||
+		fields["image_a"].(obj)["type"] != "string" || fields["image_b"].(obj)["type"] != "string" ||
 		!slices.Equal(reportSchema["required"].([]any), []any{"id"}) || reportSchema["additionalProperties"] != false {
 		t.Fatalf("unexpected ab_report schema: %v", reportSchema)
 	}
