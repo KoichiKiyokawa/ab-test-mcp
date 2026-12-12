@@ -146,6 +146,8 @@ input[type="checkbox"] { accent-color: var(--green); width: 17px; height: 17px; 
 .order-lines li span:last-child { white-space: nowrap; }
 .narrow-page { max-width: 680px; }
 .auth-page { max-width: 485px; }
+.guest-checkout { display: grid; gap: 10px; background: var(--soft); padding: clamp(16px, 3vw, 24px); margin-bottom: 16px; border-radius: 5px; }
+.guest-checkout h2 { color: var(--green); font-size: 18px; }
 .auth-alternative { margin-top: 14px; text-align: center; }
 .account-heading { display: flex; justify-content: space-between; align-items: center; margin-bottom: 13px; }
 .orders-list { display: grid; gap: 13px; }

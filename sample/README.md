@@ -48,6 +48,14 @@ pnpm exec void db execute --json \
   "SELECT user_id, actual_group, assigned_at FROM ab_test_assignments WHERE experiment_id = 'home-cta-demo'"
 ```
 
+### ゲスト購入の案内をローカルで試す
+
+マイグレーション後に `pnpm exec void db execute --file db/experiments/guest-path.sql` を実行してください。配置先は `guest-path`、実験 ID は `guest-path-demo` です。再実行しても既存の設定や割り付けは変わりません。
+
+未ログインの状態でカートに商品を入れ、購入手続きの「連絡先と配送先」にある「ログイン」を開きます。A群と割り付け API の障害時は従来の画面です。B群には「ゲストとして購入手続きへ」も表示されます。別タブで開いた場合は、ブラウザが同一サイトの参照元を渡したときに購入手続きからの遷移を判別できます。
+
+購入率の分母は割り付けた訪問者全員です。ログインの有無を問わず、注文を確定した訪問者を1、未購入の訪問者を0として集計します。デモ注文はブラウザ内に保存されるため、D1 の割り付けログだけでは購入率を算出できません。
+
 ## E2Eテスト
 
 `sample/` で次のコマンドを実行すると、本番ビルドを Chromium で開き、PC幅でのゲスト購入とスマートフォン幅での会員購入を確認します。
