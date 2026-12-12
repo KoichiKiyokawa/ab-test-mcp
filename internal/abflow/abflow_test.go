@@ -336,6 +336,7 @@ func TestPlanAndWorkflow(t *testing.T) {
 	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 	s := Store{Dir: t.TempDir(), Now: func() time.Time { return now }, Query: mockQuery}
 	d := sampleDraft(now)
+	d.Start = d.Start.Add(30 * time.Second)
 	cs, err := s.Candidates(d)
 	if err != nil {
 		t.Fatal(err)
@@ -372,11 +373,17 @@ func TestPlanAndWorkflow(t *testing.T) {
 	if _, _, err = st.Next(st.Plan.Start); err == nil {
 		t.Fatal("AA allowed after start")
 	}
-	now = st.Plan.Cut(Look1).Add(-time.Second)
-	fresh, _ := s.Load(st.Plan.ID)
-	if _, _, err = fresh.Next(now); err == nil {
-		t.Fatal("early look")
+	checkEarly := func(st State, look LookNumber, label string) {
+		t.Helper()
+		cut := st.Plan.Cut(look)
+		_, _, err := st.Next(cut.Add(-time.Second))
+		want := cut.Local().Format("2006年1月2日 15:04:05 (UTC-07:00)")
+		if err == nil || !strings.Contains(err.Error(), label) || !strings.Contains(err.Error(), want) {
+			t.Errorf("early call should name %s and time %s: %v", label, want, err)
+		}
 	}
+	fresh, _ := s.Load(st.Plan.ID)
+	checkEarly(fresh, Look1, "中間判定")
 	// Missed look1 window
 	if _, _, err = fresh.Next(st.Plan.Cut(Look2)); err == nil {
 		t.Fatal("missed look1 window allowed")
@@ -403,9 +410,7 @@ func TestPlanAndWorkflow(t *testing.T) {
 	}
 	// Early look2 rejected
 	fresh, _ = s.Load(st.Plan.ID)
-	if _, _, err = fresh.Next(st.Plan.Cut(Look2).Add(-time.Second)); err == nil {
-		t.Fatal("early look2 allowed")
-	}
+	checkEarly(fresh, Look2, "最終判定")
 	if _, err = s.Run(st.Plan.ID, AnalysisLook1, now, observed(7000)); err == nil {
 		t.Fatal("repeated first look")
 	}
@@ -471,6 +476,31 @@ func TestStateIntegrityAndValidation(t *testing.T) {
 	}
 }
 
+func TestInterimDecisionWaitsForFinalLook(t *testing.T) {
+	p := sampleDraft(time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)).Plan()
+	p.Groups = 2
+	cut := p.Cut(Look1)
+	final := p.Cut(Look2).Local().Format("2006年1月2日 15:04 (UTC-07:00)")
+	for _, delta := range []float64{0, 1} {
+		d := Dataset{Groups: make([]stats.BivariateMoments, 2), IDs: make([]string, 200)}
+		for i := 0; i < 100; i++ {
+			d.Groups[0].Add(float64(i%2), 0)
+			d.Groups[1].Add(float64(i%2)+delta, 0)
+		}
+		r, err := Analyze(p, d, AnalysisLook1, cut, cut)
+		if err != nil || r.Outcome != OutcomeContinue || r.BestGroup != nil || len(r.Comparisons) != 1 ||
+			r.Comparisons[0].Significant != (delta > 0) || slices.Contains(r.BetterThanControl, GroupID(1)) != (delta > 0) {
+			t.Fatalf("delta=%g: %+v %v", delta, r, err)
+		}
+		for _, want := range []string{"中間判定", "途中まで", "採用", "保留", "継続", "最終判定", final} {
+			if !strings.Contains(r.Reason, want) {
+				t.Errorf("delta=%g: expected %q in %q", delta, want, r.Reason)
+				break
+			}
+		}
+	}
+}
+
 func TestAnalyzeRetentionWithSalesGuardrail(t *testing.T) {
 	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 	p := sampleDraft(now).Plan()
@@ -495,7 +525,7 @@ func TestAnalyzeRetentionWithSalesGuardrail(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !slices.Equal(r.BetterThanControl, []GroupID{1}) || r.BestGroup != nil ||
-		r.SalesGuardrail == nil || r.SalesGuardrail.MaxDeclinePercent != 2.5 {
+		r.SalesGuardrail == nil || r.SalesGuardrail.MaxDeclinePercent != 2.5 || !strings.Contains(r.Reason, "売上ガードレールの確認待ち") {
 		t.Fatalf("retain the primary result and defer the adoption decision: %+v", r)
 	}
 }
@@ -700,7 +730,7 @@ func TestSRMStopsBeforeEffect(t *testing.T) {
 		d.Groups[0].Add(float64(i%2), 0)
 	}
 	r, err := Analyze(p, d, AnalysisLook1, time.Now(), time.Now())
-	if err != nil || r.Outcome != OutcomeStopped || len(r.Comparisons) != 0 {
+	if err != nil || r.Outcome != OutcomeStopped || len(r.Comparisons) != 0 || !strings.Contains(r.Reason, "SRM") || strings.Contains(r.Reason, "継続") {
 		t.Fatalf("%+v %v", r, err)
 	}
 	rAA, err := Analyze(p, d, AnalysisAA, time.Now(), time.Now())
