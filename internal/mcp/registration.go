@@ -267,7 +267,8 @@ func (r *registration) effect(value float64) string {
 }
 
 func (r *registration) durationForm() obj {
-	msg := "過去と同じくらいのデータが集まる場合に、最終判定で約8割の確率で見つかる差の目安です。期間を選んでください。"
+	p := r.draft.Plan()
+	msg := ""
 	if r.draft.SalesGuardrail != nil {
 		msg += "\nここで選ぶ期間が継続率の最終観測期間です。中間判定では開始から中間判定日までを集計します。"
 	}
@@ -278,8 +279,8 @@ func (r *registration) durationForm() obj {
 	var recommended string
 	for _, c := range r.candidates {
 		label := durationLabel(c.Days)
-		if c.MinExpectedN < 30 {
-			msg += "\n" + label + "間は、見込み人数が少ないため選べません。"
+		if err := p.CheckDuration(c); err != nil {
+			msg += "\n" + label + "間は選べません。" + err.Error()
 			continue
 		}
 		values = append(values, label)
@@ -290,6 +291,12 @@ func (r *registration) durationForm() obj {
 		if r.draft.TargetMDE > 0 && c.MDE > r.draft.TargetMDE {
 			msg += "（希望する差を見つけるには人数が足りない見込み）"
 		}
+	}
+	if len(values) == 0 {
+		msg = "選べる期間がありません。グループ数や主指標を見直すか、事前データを増やしてからやり直してください。" + msg
+		values = append(values, editMetric, cancelPlan)
+	} else {
+		msg = "過去と同じくらいのデータが集まる場合に、最終判定で約8割の確率で見つかる差の目安です。期間を選んでください。" + msg
 	}
 	props := en("実験期間", append(values, editSettings)...)
 	if recommended != "" {
@@ -408,11 +415,16 @@ func (r *registration) collect(s abflow.Store, content json.RawMessage) (obj, er
 		if err := strict(content, &a); err != nil {
 			return nil, err
 		}
-		if a.Duration == editSettings {
+		switch a.Duration {
+		case editSettings:
 			return r.settingsForm(), nil
+		case editMetric:
+			return r.metricForm(), nil
+		case cancelPlan:
+			return nil, fmt.Errorf("実験計画は登録されませんでした")
 		}
 		for _, c := range r.candidates {
-			if a.Duration == durationLabel(c.Days) && c.MinExpectedN >= 30 {
+			if a.Duration == durationLabel(c.Days) && r.draft.Plan().CheckDuration(c) == nil {
 				r.days = c.Days
 				if !r.draft.Start.After(s.NowUTC()) {
 					r.draft.Start = suggestedStart(s)

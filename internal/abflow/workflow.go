@@ -19,6 +19,8 @@ import (
 	"abflow/internal/stats"
 )
 
+const minBinaryCount = 10
+
 type Plan struct {
 	ID              ExperimentID   `json:"id"`
 	Goal            string         `json:"goal,omitempty"`
@@ -310,6 +312,13 @@ func (s Store) register(p Plan, prepare func(Plan) error) (State, error) {
 	if len(p.Candidates) != 3 || p.HistoricalSHA == "" {
 		return st, fmt.Errorf("MDE candidates and selected snapshot required")
 	}
+	for _, c := range p.Candidates {
+		if c.Days == p.Look2Days {
+			if err := p.CheckDuration(c); err != nil {
+				return st, err
+			}
+		}
+	}
 	if !p.Start.After(s.NowUTC()) {
 		return st, fmt.Errorf("start must be in the future")
 	}
@@ -535,8 +544,8 @@ func Analyze(p Plan, d Dataset, stage AnalysisStage, cut, now time.Time) (Report
 		if m.N < p.MinN {
 			return r, fmt.Errorf("minimum sample size not reached; no effect test performed")
 		}
-		if p.MetricType == MetricBinary && (m.Ones < 10 || m.N-m.Ones < 10) {
-			return r, fmt.Errorf("binary metric requires >=10 events and non-events per group")
+		if p.MetricType == MetricBinary && (m.Ones < minBinaryCount || m.N-m.Ones < minBinaryCount) {
+			return r, fmt.Errorf("binary metric requires >=%d events and non-events per group", minBinaryCount)
 		}
 	}
 

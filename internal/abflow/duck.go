@@ -21,6 +21,7 @@ type Candidate struct {
 	Days                   DurationDays `json:"days"`
 	FirstDay               int          `json:"first_day"`
 	HistoricalN            int          `json:"historical_n"`
+	HistoricalEvents       *int         `json:"historical_events,omitempty"`
 	MinExpectedN           int          `json:"min_expected_n_per_group"`
 	Mean                   float64      `json:"historical_mean"`
 	SD                     float64      `json:"historical_sd"`
@@ -28,6 +29,24 @@ type Candidate struct {
 	Relative               *float64     `json:"mde_relative_percent,omitempty"`
 	CUPEDVarianceReduction *float64     `json:"cuped_variance_reduction_percent,omitempty"`
 	DataSHA                string       `json:"data_sha256"`
+}
+
+// CheckDuration rejects impossible allocations. The A/A still checks each actual group.
+func (p Plan) CheckDuration(c Candidate) error {
+	if p.MetricType == MetricBinary {
+		if c.HistoricalEvents == nil {
+			return fmt.Errorf("事前データの発生人数を確認できません。")
+		}
+		events := *c.HistoricalEvents
+		required := minBinaryCount * p.Groups
+		if events < required || c.HistoricalN-events < required {
+			return fmt.Errorf("事前データは発生%d人、非発生%d人です。事前A/Aには各群でそれぞれ%d人以上、%d群の合計でそれぞれ%d人以上が必要です。", events, c.HistoricalN-events, minBinaryCount, p.Groups, required)
+		}
+	}
+	if c.MinExpectedN < p.MinN {
+		return fmt.Errorf("各群の見込み人数が%d人以上必要です。", p.MinN)
+	}
+	return nil
 }
 
 type Draft struct {
@@ -211,7 +230,8 @@ func historicalMoments(b []byte, metricType MetricType, useCUPED bool) (stats.Bi
 		}
 		m.Add(y, x)
 	}
-	if m.N < 2 || !stats.Finite(m.VarianceY()) || m.VarianceY() <= 0 {
+	// A constant binary snapshot is an unavailable duration, not a reason to discard the others.
+	if metricType != MetricBinary && (m.N < 2 || !stats.Finite(m.VarianceY()) || m.VarianceY() <= 0) {
 		return m, fmt.Errorf("historical variance must be positive")
 	}
 	return m, nil
@@ -254,6 +274,22 @@ func (s Store) Candidates(d Draft) ([]Candidate, error) {
 			}
 		}
 		n1, n2 := math.Floor(float64(m.N)*w1), math.Floor(float64(m.N)*w2)
+		c := Candidate{
+			Days:         days,
+			FirstDay:     days.Look1Days(),
+			HistoricalN:  m.N,
+			MinExpectedN: int(n1),
+			Mean:         m.MeanY,
+			DataSHA:      Digest(b),
+		}
+		if p.MetricType == MetricBinary {
+			events := m.Ones
+			c.HistoricalEvents = &events
+			if p.CheckDuration(c) != nil {
+				cs = append(cs, c)
+				continue
+			}
+		}
 		if n1 < 2 {
 			return nil, fmt.Errorf("day %d: projected group size below 2", days)
 		}
@@ -279,17 +315,9 @@ func (s Store) Candidates(d Draft) ([]Candidate, error) {
 		z := math.Sqrt2 * math.Erfcinv(.025/float64(p.Pairs()))
 		zp := math.Sqrt2 * math.Erfcinv(.4)
 		mde := (z + zp) * math.Sqrt(varForMDE*(1/n1+1/n2))
-		c := Candidate{
-			Days:                   days,
-			FirstDay:               days.Look1Days(),
-			HistoricalN:            m.N,
-			MinExpectedN:           int(n1),
-			Mean:                   m.MeanY,
-			SD:                     math.Sqrt(varForMDE),
-			MDE:                    mde,
-			CUPEDVarianceReduction: cupedPct,
-			DataSHA:                Digest(b),
-		}
+		c.SD = math.Sqrt(varForMDE)
+		c.MDE = mde
+		c.CUPEDVarianceReduction = cupedPct
 		if m.MeanY != 0 {
 			rel := 100 * mde / math.Abs(m.MeanY)
 			if stats.Finite(rel) {
@@ -315,9 +343,6 @@ func (s Store) registerDraft(d Draft, cs []Candidate, days DurationDays, confirm
 	p := d.Plan()
 	for _, c := range cs {
 		if c.Days == days {
-			if c.MinExpectedN < 30 {
-				return State{}, fmt.Errorf("projected final group size below 30")
-			}
 			p.Look1Days = c.FirstDay
 			p.Look2Days = c.Days
 			p.Candidates = cs
