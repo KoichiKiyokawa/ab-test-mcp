@@ -1,0 +1,59 @@
+package mcp
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"abflow/internal/abflow"
+)
+
+func TestCompletedExperiment(t *testing.T) {
+	s := abflow.Store{Dir: t.TempDir(), Query: func(_, _ string) ([]byte, error) {
+		t.Error("queried DuckDB after completion")
+		return nil, nil
+	}}
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	p := abflow.Draft{
+		ID: "checkout", Metric: "購入率", Population: "全員", MetricType: abflow.MetricBinary,
+		Direction: abflow.DirectionHigher, Groups: 2, ComparisonMode: abflow.CompareControl,
+		Start: start, HistoricalEnd: start.Add(-time.Hour),
+		Database: "/tmp/test.duckdb", HistoricalTable: "hist", ObservedTable: "observed",
+	}.Plan()
+	p.Salt = "00000000000000000000000000000000"
+	// Earlier versions saved completed reports without a reason.
+	st := abflow.State{Version: 1, Plan: p, PlanSHA: abflow.PlanHash(p), Status: abflow.StatusComplete, Reports: []abflow.Report{
+		{Stage: abflow.AnalysisAA, Outcome: abflow.OutcomeAAPassed},
+		{Stage: abflow.AnalysisLook1, Outcome: abflow.OutcomeContinue},
+		{Stage: abflow.AnalysisLook2, Outcome: abflow.OutcomeComplete, Means: []float64{.2, .21},
+			Comparisons: []abflow.Comparison{{A: 0, B: 1, Difference: .01, Significant: false}}},
+	}}
+	if err := s.Save(st); err != nil {
+		t.Fatal(err)
+	}
+	send, recv, cleanup := startServer(t, s)
+	defer cleanup()
+	send(obj{"id": 1, "method": "initialize", "params": obj{"capabilities": obj{"elicitation": obj{}}}})
+	recv()
+	send(obj{"method": "notifications/initialized"})
+	send(obj{"id": 2, "method": "tools/call", "params": obj{"name": "ab_next", "arguments": obj{"id": p.ID}}})
+	v := recv()
+	if v["method"] != nil {
+		t.Fatalf("unexpected confirmation: %v", v)
+	}
+	msg := v["result"].(obj)["content"].([]any)[0].(obj)["text"].(string)
+	if !strings.Contains(msg, "終了") || !strings.Contains(msg, "再計算") || !strings.Contains(msg, "ab_status") || !strings.Contains(msg, p.ID.String()) {
+		t.Errorf("expected instructions to review saved results: %q", msg)
+	}
+	send(obj{"id": 3, "method": "tools/call", "params": obj{"name": "ab_status", "arguments": obj{"id": p.ID}}})
+	raw := recv()["result"].(obj)["content"].([]any)[0].(obj)["text"].(string)
+	var status abflow.State
+	if err := json.Unmarshal([]byte(raw), &status); err != nil || len(status.Reports) != 3 || !strings.Contains(status.Reports[2].Reason, "勝者を確定できません") {
+		t.Errorf("expected a conclusion for a previously completed experiment: %s %v", raw, err)
+	}
+	saved, err := s.Load(p.ID)
+	if err != nil || saved.Reports[2].Reason != "" {
+		t.Errorf("saved report changed: %+v %v", saved, err)
+	}
+}
