@@ -316,6 +316,10 @@ func saveStateFile(path string, value any) error {
 	if err != nil {
 		return err
 	}
+	return writeAtomic(path, b)
+}
+
+func writeAtomic(path string, b []byte) error {
 	f, err := os.CreateTemp(filepath.Dir(path), ".state-")
 	if err != nil {
 		return err

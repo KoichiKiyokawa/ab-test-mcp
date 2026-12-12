@@ -20,6 +20,7 @@ const (
 	ToolKPIAdd   ToolName = "ab_kpi_add"
 	ToolNext     ToolName = "ab_next"
 	ToolStatus   ToolName = "ab_status"
+	ToolReport   ToolName = "ab_report"
 	ToolSQL      ToolName = "ab_sql"
 )
 
@@ -95,6 +96,10 @@ func toolsList() []obj {
 		tool(ToolKPIAdd, "Add a reusable team KPI. For 「KPIを足す」 without details, ask in chat what the user wants to measure, e.g. 「何を測りたいですか？ たとえば『返品したユーザーの割合を減らしたい』です」. Once described, prepare the draft from the conversation and pass it to this tool. Ask one plain-language question in chat if the meaning or desired direction is unclear. The user confirms the proposed KPI once in Japanese.", kpiDraftSchema()),
 		tool(ToolNext, "Run one allowed stage after the user confirms the data. Run look2 only if look1 returned CONTINUE. COMPLETE at either look is terminal. Review saved results using ab_status.", schema(obj{"id": str("Experiment ID")}, "id")),
 		tool(ToolStatus, "Return the persisted experiment plan and completed reports; never calculates a new test.", schema(obj{"id": str("Experiment ID")}, "id")),
+		tool(ToolReport, "Write a local HTML summary of the saved plan and any results at any stage. Returns the file path without rerunning tests or sending data externally.", schema(obj{
+			"id":        str("Experiment ID"),
+			"synthetic": obj{"type": "boolean", "description": "Set true only for known synthetic data. Built-in samples are labeled automatically."},
+		}, "id")),
 		tool(ToolSQL, "Generate deterministic DuckDB assignment SQL for a prepared per-user table. No SQL execution.", schema(obj{"id": str("Experiment ID"), "table": str("Source table"), "stage": en("Stage", string(abflow.StageAA), string(abflow.StageAB))}, "id", "table", "stage")),
 	}
 }
@@ -275,7 +280,7 @@ func Serve(s abflow.Store, in io.Reader, out io.Writer) error {
 				"protocolVersion": string(version),
 				"capabilities":    obj{"tools": obj{}},
 				"serverInfo":      obj{"name": "abflow", "version": "0.1.0"},
-				"instructions":    "For a new KPI, ask in chat what to measure if unclear, then pass the conversation-based draft to ab_kpi_add. Call ab_register, then ab_next for each allowed stage. Only relay values the user already provided. Wait for the user to answer every form. Run look2 only after CONTINUE at look1. COMPLETE ends testing even at look1. Report a winner only if the completed report has best_group. If a report contains sales_guardrail_pending_review, report the primary results and defer adoption until sales are verified.",
+				"instructions":    "For a new KPI, ask in chat what to measure if unclear, then pass the conversation-based draft to ab_kpi_add. Call ab_register, then ab_next for each allowed stage. Only relay values the user already provided. Wait for the user to answer every form. Run look2 only after CONTINUE at look1. COMPLETE ends testing even at look1. On completion, call ab_report and give the user a link to the local HTML file. Report a winner only if the completed report has best_group. If a report contains sales_guardrail_pending_review, report the primary results and defer adoption until sales are verified.",
 			}); err != nil {
 				return err
 			}
@@ -328,6 +333,20 @@ func Serve(s abflow.Store, in io.Reader, out io.Writer) error {
 				if err = strict(call.Args, &a); err == nil {
 					v, err = s.PublicStatus(a.ID)
 				}
+			case ToolReport:
+				// Default to false when omitted, and reject an explicit JSON null.
+				x := struct {
+					ID        abflow.ExperimentID `json:"id"`
+					Synthetic *bool               `json:"synthetic"`
+				}{Synthetic: new(bool)}
+				if err = strict(call.Args, &x); err != nil {
+					break
+				}
+				if x.Synthetic == nil {
+					err = fmt.Errorf("synthetic must be a boolean")
+					break
+				}
+				v, err = s.ExportHTML(x.ID, *x.Synthetic)
 			case ToolSQL:
 				var x struct {
 					ID    abflow.ExperimentID    `json:"id"`
