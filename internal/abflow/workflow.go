@@ -158,6 +158,32 @@ type Report struct {
 	SalesGuardrail *SalesGuardrail `json:"sales_guardrail_pending_review,omitempty"`
 }
 
+func (r Report) decisionReason(p Plan) string {
+	var reason string
+	switch {
+	case r.SalesGuardrail != nil:
+		reason = "売上ガードレールの確認待ちです。勝者の確定と採用の判断は保留し、対象ユーザー1人あたりの売上を現行版と比較してください。"
+	case r.BestGroup != nil:
+		label := "変更版"
+		if *r.BestGroup == 0 {
+			label = "現行版"
+		}
+		reason = fmt.Sprintf("勝者はグループ%d（%s）です。計画した判定基準で、主指標が他のすべてのグループよりも有意に優れていました。", *r.BestGroup, label)
+	case p.Groups == 2:
+		reason = "計画した判定基準では主指標に有意差を確認できず、勝者を確定できませんでした。両案が同等とは限りません。"
+	case p.ComparisonMode == CompareControl:
+		reason = "現行版と各変更版のみを比較する計画のため、全グループの中で勝者を確定できません。変更版同士の優劣や同等性は判断できません。"
+	default:
+		reason = "他のすべてのグループよりも主指標が有意に優れたグループがなく、勝者を確定できませんでした。有意差を確認できなかったグループ同士が同等とは限りません。"
+	}
+	if r.CUPED != nil {
+		reason += "調整前の平均は means です。検定には CUPED 調整後の平均（cuped.adjusted_means）を使いました。" +
+			"difference_b_minus_a はグループ b の調整後の平均からグループ a の調整後の平均を引いた値です。" +
+			"cuped.variance_reduction は分散の低減率で、例えば 0.03 は 3% の低減を表します。"
+	}
+	return reason
+}
+
 type State struct {
 	Version  int              `json:"version"`
 	Plan     Plan             `json:"plan"`
@@ -382,8 +408,10 @@ func (st State) Next(now time.Time) (AnalysisStage, time.Time, error) {
 			return "", time.Time{}, fmt.Errorf("最終判定は%sから実行できます。", DisplayTime(p.Cut(Look2)))
 		}
 		return AnalysisLook2, p.Cut(Look2), nil
+	case StatusComplete, StatusStopped, StatusAAFailed:
+		return "", time.Time{}, fmt.Errorf("実験「%s」は終了しています（%s）。再計算は行いません。ab_status に同じ実験IDを指定して、保存済みの結果を確認してください。", p.ID, st.Status)
 	default:
-		return "", time.Time{}, fmt.Errorf("terminal state %s", st.Status)
+		return "", time.Time{}, fmt.Errorf("unknown state %s", st.Status)
 	}
 }
 
@@ -647,10 +675,8 @@ func Analyze(p Plan, d Dataset, stage AnalysisStage, cut, now time.Time) (Report
 		r.Reason = fmt.Sprintf("中間判定では実験期間の途中までのデータを使うため、有意差の有無にかかわらず採用の判断は保留してください。%sの最終判定まで実験を継続してください。", DisplayTime(p.Cut(Look2)))
 	} else {
 		r.Outcome = OutcomeComplete
-		if p.SalesGuardrail != nil {
-			r.SalesGuardrail = p.SalesGuardrail
-			r.Reason = "売上ガードレールの確認待ちです。採用前に、対象ユーザー1人あたりの売上を現行版と比較してください。"
-		}
+		r.SalesGuardrail = p.SalesGuardrail
+		r.Reason = r.decisionReason(p)
 	}
 	return r, nil
 }
@@ -712,5 +738,11 @@ func (s Store) Run(id ExperimentID, stage AnalysisStage, cut time.Time, b []byte
 func (s Store) PublicStatus(id ExperimentID) (State, error) {
 	st, err := s.Load(id)
 	st.FirstIDs = nil
+	if err == nil && st.Status == StatusComplete {
+		last := &st.Reports[len(st.Reports)-1]
+		if last.Reason == "" {
+			last.Reason = last.decisionReason(st.Plan)
+		}
+	}
 	return st, err
 }

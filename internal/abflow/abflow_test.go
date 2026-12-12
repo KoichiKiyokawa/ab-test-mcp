@@ -501,6 +501,50 @@ func TestInterimDecisionWaitsForFinalLook(t *testing.T) {
 	}
 }
 
+func TestFinalDecision(t *testing.T) {
+	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name      string
+		events    []int
+		direction Direction
+		best      GroupID
+		want      []string
+	}{
+		{"inconclusive", []int{20, 21}, DirectionHigher, -1, []string{"有意差", "勝者を確定できません", "同等とは限りません"}},
+		{"control wins", []int{20, 70}, DirectionLower, 0, []string{"勝者はグループ0", "現行版"}},
+		{"variant wins", []int{20, 70}, DirectionHigher, 1, []string{"勝者はグループ1", "変更版"}},
+		{"two groups beat control", []int{20, 70, 70}, DirectionHigher, -1, []string{"他のすべて", "勝者を確定できません", "同等とは限りません"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := sampleDraft(now).Plan()
+			p.Groups, p.MetricType, p.Direction = len(tc.events), MetricBinary, tc.direction
+			d := Dataset{Groups: make([]stats.BivariateMoments, p.Groups), IDs: make([]string, 100*p.Groups)}
+			for g, n := range tc.events {
+				for i := 0; i < 100; i++ {
+					y := 0.0
+					if i < n {
+						y = 1
+					}
+					d.Groups[g].Add(y, 0)
+				}
+			}
+			r, err := Analyze(p, d, AnalysisLook2, now, now)
+			best := GroupID(-1)
+			if r.BestGroup != nil {
+				best = *r.BestGroup
+			}
+			if err != nil || r.Outcome != OutcomeComplete || best != tc.best {
+				t.Fatalf("unexpected final result: %+v %v", r, err)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(r.Reason, want) {
+					t.Errorf("expected %q in %q", want, r.Reason)
+				}
+			}
+		})
+	}
+}
+
 func TestAnalyzeRetentionWithSalesGuardrail(t *testing.T) {
 	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 	p := sampleDraft(now).Plan()
@@ -525,7 +569,8 @@ func TestAnalyzeRetentionWithSalesGuardrail(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !slices.Equal(r.BetterThanControl, []GroupID{1}) || r.BestGroup != nil ||
-		r.SalesGuardrail == nil || r.SalesGuardrail.MaxDeclinePercent != 2.5 || !strings.Contains(r.Reason, "売上ガードレールの確認待ち") {
+		r.SalesGuardrail == nil || r.SalesGuardrail.MaxDeclinePercent != 2.5 ||
+		!strings.Contains(r.Reason, "売上ガードレールの確認待ち") || !strings.Contains(r.Reason, "保留") {
 		t.Fatalf("retain the primary result and defer the adoption decision: %+v", r)
 	}
 }
@@ -549,6 +594,10 @@ func TestAnalyzeBinaryControlDirectionAndAAFail(t *testing.T) {
 	}
 	if len(r.BetterThanControl) != 1 || r.BetterThanControl[0] != 1 || len(r.WorseThanControl) != 1 || r.WorseThanControl[0] != 2 {
 		t.Fatalf("unexpected control results: better=%v worse=%v", r.BetterThanControl, r.WorseThanControl)
+	}
+
+	if !strings.Contains(r.Reason, "現行版と各変更版") || !strings.Contains(r.Reason, "勝者を確定できません") {
+		t.Errorf("expected an explanation of the control-only comparisons: %q", r.Reason)
 	}
 
 	// AA with significant difference -> AA_FAILED
@@ -683,6 +732,12 @@ func TestCUPEDWorkflowEndToEnd(t *testing.T) {
 	}
 	if len(r.CUPED.AdjustedMeans) != 2 {
 		t.Fatalf("expected 2 adjusted means, got %+v", r.CUPED.AdjustedMeans)
+	}
+	closeTo(t, r.Comparisons[0].Difference, r.CUPED.AdjustedMeans[1]-r.CUPED.AdjustedMeans[0])
+	for _, want := range []string{"勝者はグループ1", "CUPED", "調整後", "cuped.adjusted_means", "difference_b_minus_a", "variance_reduction", "0.03", "3%"} {
+		if !strings.Contains(r.Reason, want) {
+			t.Errorf("expected %q in %q", want, r.Reason)
+		}
 	}
 	if math.Abs(r.CUPED.Theta-1.5) > 1e-3 {
 		t.Fatalf("expected theta near 1.5, got %g", r.CUPED.Theta)
