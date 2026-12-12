@@ -1,0 +1,71 @@
+package mcp
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"abflow/internal/abflow"
+)
+
+func TestDurationAfterChangingSettings(t *testing.T) {
+	s := abflow.Store{Dir: t.TempDir(), Query: mockQuery, Now: func() time.Time {
+		return time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	}}
+	var r registration
+	if _, err := r.start(s, registerArgs{Goal: "売上を増やす", Database: "/tmp/test.duckdb"}); err != nil {
+		t.Fatal(err)
+	}
+	answer := func(input string) string {
+		t.Helper()
+		form, err := r.collect(s, json.RawMessage(input))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return form["message"].(string)
+	}
+	msg := answer(`{"metric":"売上（対象ユーザー1人あたり）"}`)
+	if strings.Contains(msg, "CUPED") || strings.Contains(msg, "分散低減率") || strings.Count(msg, "事前平均比") != 3 {
+		t.Error(msg)
+	}
+	answer(`{"duration":"詳細設定を変更する"}`)
+	msg = answer(`{"cuped":true,"population":"商品が入った状態で購入手続きを開いたゲストと会員"}`)
+	for _, want := range []string{"CUPEDでばらつきを調整済み", "商品が入った状態で購入手続きを開いたゲストと会員", "計画に記録", "テーブルを自動で絞り込みません"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("missing %q: %s", want, msg)
+		}
+	}
+	if strings.Count(msg, "事前データでの分散低減率") != 3 || strings.Count(msg, "事前平均比") != 3 {
+		t.Error(msg)
+	}
+}
+
+func TestDurationEstimatePercentages(t *testing.T) {
+	r := registration{
+		draft:        abflow.Draft{MetricType: abflow.MetricMean, Groups: 2, UseCUPED: true},
+		metricChoice: "売上",
+		candidates: []abflow.Candidate{
+			{Days: 7, HistoricalN: 600, MinExpectedN: 300, Mean: 10000, MDE: 425, Relative: new(4.25), CUPEDVarianceReduction: new(2.75)},
+			{Days: 14, HistoricalN: 600, MinExpectedN: 300, Mean: 0, MDE: 420, CUPEDVarianceReduction: new(0.0)},
+			{Days: 21, HistoricalN: 600, MinExpectedN: 300, Mean: -100, MDE: 5, Relative: new(5.0), CUPEDVarianceReduction: new(12.0)},
+		},
+	}
+	msg := r.durationForm()["message"].(string)
+	if !strings.Contains(msg, "7日間なら約425の差") || !strings.Contains(msg, "事前平均比 約4.25%") || strings.Count(msg, "事前平均比") != 1 ||
+		!strings.Contains(msg, "分散低減率 2.75%") || !strings.Contains(msg, "分散低減率 0%") {
+		t.Error(msg)
+	}
+
+	r.draft.MetricType = abflow.MetricBinary
+	r.metricChoice = "購入率"
+	r.candidates = []abflow.Candidate{
+		{Days: 7, HistoricalN: 600, HistoricalEvents: new(0), MinExpectedN: 300},
+		{Days: 14, HistoricalN: 600, HistoricalEvents: new(120), MinExpectedN: 300, Mean: 0.2, MDE: 0.04, Relative: new(20.0), CUPEDVarianceReduction: new(3.5)},
+	}
+	msg = r.durationForm()["message"].(string)
+	if !strings.Contains(msg, "7日間は選べません") || !strings.Contains(msg, "14日間なら約4ポイントの差") ||
+		strings.Contains(msg, "事前平均比") || strings.Contains(msg, "割合が50%") || strings.Count(msg, "分散低減率") != 1 || !strings.Contains(msg, "分散低減率 3.5%") {
+		t.Error(msg)
+	}
+}

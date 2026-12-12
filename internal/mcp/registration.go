@@ -307,6 +307,12 @@ func (r *registration) durationForm() obj {
 			recommended = label
 		}
 		msg += "\n" + label + "間なら約" + r.effect(c.MDE) + "の差" + history
+		if r.draft.MetricType == abflow.MetricMean && c.Mean > 0 && c.Relative != nil {
+			msg += fmt.Sprintf(" ／ 事前平均比 約%.3g%%", *c.Relative)
+		}
+		if r.draft.UseCUPED && c.CUPEDVarianceReduction != nil {
+			msg += fmt.Sprintf(" ／ 事前データでの分散低減率 %.3g%%", *c.CUPEDVarianceReduction)
+		}
 		if r.draft.TargetMDE > 0 && c.MDE > r.draft.TargetMDE {
 			msg += "。希望する差を見つけるには人数が足りない見込みです。"
 		}
@@ -316,12 +322,15 @@ func (r *registration) durationForm() obj {
 		values = append(values, editMetric, cancelPlan)
 	} else {
 		intro := "過去と同じくらいのデータが集まる場合に、最終判定で約8割の確率で見つかる差の目安です。"
-		if r.draft.MetricType == abflow.MetricBinary && !r.draft.UseCUPED {
+		if r.draft.UseCUPED {
+			intro += "開始前の指標を使い、CUPEDでばらつきを調整済みです。"
+		} else if r.draft.MetricType == abflow.MetricBinary {
 			intro += "対象人数が同じ場合、割合が50%に近いほど小さな差を見つけにくくなります。"
 		}
 		msg = intro + "期間を選んでください。" + msg
 	}
-	msg += "\n対象ユーザーと除外条件は「" + editSettings + "」で指定できます。"
+	msg += "\n対象ユーザーと除外条件は「" + editSettings + "」で指定できます。現在の条件は「" + r.draft.Population + "」です。"
+	msg += "\nこの条件は計画に記録されます。事前データと実験データのテーブルを自動で絞り込みません。条件に合うデータをご用意ください。"
 	props := en("実験期間", append(values, editSettings)...)
 	if recommended != "" {
 		props["default"] = recommended
