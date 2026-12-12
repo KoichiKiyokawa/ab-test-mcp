@@ -36,6 +36,7 @@ section{margin-top:27px}
 .pair strong{display:block;font-size:1.6rem;color:var(--teal);letter-spacing:-.02em}
 .pair small{font-size:.88rem;font-weight:500;margin-left:4px}
 .finding{font-weight:650}
+.pair-note{flex-basis:100%;border-top:1px solid var(--line);padding-top:8px;color:var(--rust);font-size:.93rem}
 .notes{margin-top:12px;font-size:.89rem;color:var(--sub)}
 dl>div,.step{display:grid;grid-template-columns:7rem minmax(0,1fr);gap:6px 18px;padding:6px 0;break-inside:avoid}
 dt{color:var(--sub);font-size:.92rem}
@@ -93,6 +94,7 @@ footer{margin-top:26px;border-top:1px solid var(--line);padding-top:16px}
       <div><p class="finding">{{.Finding}}</p>
       {{if .Interval}}<div class="meta">{{$.Confidence}}信頼区間　{{.Interval}}{{if $.Binary}} ポイント{{end}}</div>{{end}}
       <div class="meta">両側 p 値　{{.P}}{{if $.Alpha}}　判定基準　{{$.Alpha}}{{end}}</div></div>
+      {{with $.PairNote}}<p class="pair-note">{{.}}</p>{{end}}
     </div>
   {{end}}
   </div>
