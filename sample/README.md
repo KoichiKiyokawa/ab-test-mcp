@@ -27,10 +27,12 @@ Void は `src/` の Solid SPA と `routes/` の API を同じ Cloudflare Worker 
 ```sh
 curl -s http://localhost:5173/api/assignment \
   -H 'Content-Type: application/json' \
-  -d '{"user_id":"visitor-123"}'
+  -d '{"user_id":"visitor-123","placement":"home-cta"}'
 ```
 
-レスポンスには `experiment_id` と、対照群 `0` または施策群 `1` を表す `group` が入ります。`user_id` が空、空白のみ、または文字列以外の場合は HTTP 400 が返ります。配信中の実験がなければ HTTP 404 を返し、画面では通常のボタンを表示します。
+`placement` には画面の配置先を指定します。省略時は `home-cta` を使います。別の配置先で試す場合は、D1 の `ab_test_experiments.placement` に登録した値を `src/assignment.ts` の `getGroup(placement)` に渡してください。
+
+レスポンスには `experiment_id` と、対照群 `0` または施策群 `1` を表す `group` が入ります。`user_id` または指定した `placement` が空、空白のみ、または文字列以外の場合は HTTP 400 が返ります。指定した配置先に配信中の実験がなければ、割り付けを記録せずに HTTP 404 を返します。取得に失敗した場合、画面は対照群と同じ表示になります。
 
 ### 実験設定と割り付けログ
 
