@@ -7,9 +7,9 @@
 <title>{{.Title}}｜{{.Metric}}｜abflow</title>
 <style>
 :root{
-  --ink:#222528;
-  --muted:#575f65;
-  --line:#dadde0;
+  --ink:#333333;
+  --muted:#666666;
+  --line:#D1D5DB;
   --text:0.9375rem;
   --small:0.8125rem;
   --title:1.375rem;
@@ -26,7 +26,7 @@ h1,h2,h3,th,strong,summary{font:inherit;font-weight:600}
 h1{font-size:var(--title);line-height:1.5;text-wrap:pretty;word-break:auto-phrase}
 header,.heading,.step{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 16px}
 header,.meta,.notes,footer,dt,.step time{color:var(--muted);font-size:var(--small)}
-header{border-bottom:1px solid var(--ink);padding-bottom:10px}
+header{border-bottom:1px solid var(--line);padding-bottom:10px}
 .summary{margin-top:24px}
 .summary p,h3+p{margin-top:6px}
 .change{display:inline-block;max-width:100%}
@@ -37,7 +37,7 @@ th,td{text-align:right;padding:10px 8px;border-bottom:1px solid var(--line);line
 th:first-child{text-align:left;padding-left:0}
 tr>:last-child{padding-right:0}
 th{font-weight:400}
-thead th{color:var(--muted);font-size:var(--small);padding-top:0;border-bottom-color:var(--muted)}
+thead th{color:var(--muted);font-size:var(--small);padding-top:0}
 dl>div{display:grid;grid-template-columns:9.5rem minmax(0,1fr);gap:4px 16px;align-items:baseline;padding:4px 0;break-inside:avoid}
 .notes,.finding,.pair-note,.pair dl{margin-top:8px}
 details{border-top:1px solid var(--line);margin-top:24px}
