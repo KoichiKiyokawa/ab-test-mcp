@@ -71,6 +71,8 @@ type reportPage struct {
 	Groups                                              []groupRow
 	Pairs                                               []pairRow
 	Steps                                               []reportStep
+	AA                                                  *aaDiagnostic
+	HistoricalGroups                                    []groupRow
 }
 type groupRow struct {
 	Label, N, Observed, Adjusted string
@@ -99,8 +101,12 @@ func (v *reportPage) describe(st State, r Report) {
 		v.Phase, v.Title = "事前確認済み", "事前の確認を通過しました"
 		v.Explanation = "過去のデータを使った確認が完了しました。変更の効果は中間判定で初めて調べます。"
 	case StatusAAFailed:
-		v.Phase, v.Title = "開始前に停止", "事前の確認で偏りを検出しました"
-		v.Explanation = "変更の効果は検定していません。対象者の条件と過去のデータを確認してください。"
+		d := r.aaFailure(p)
+		v.AA = &d
+		v.Phase, v.Title, v.Explanation = "開始前に停止", d.Title, aaScope
+		v.Method, v.Design = "事前確認（A/A）", aaNoRetry
+		v.Guardrail = ""
+		v.HistoricalGroups = r.historicalGroups(p)
 	case StatusStopped:
 		v.Phase, v.Title = "検定を停止", "割り付けた人数の比率が計画と異なります"
 		v.Explanation = "この時点では効果を検定していません。割り付けと計測の記録を確認してください。"
@@ -293,7 +299,7 @@ func buildReport(st State, synthetic bool) (reportPage, error) {
 		case OutcomeAAPassed:
 			step.Result = "通過"
 		case OutcomeAAFailed:
-			step.Result = "事前の偏りを検出"
+			step.Result = "開始前に停止"
 		case OutcomeStopped:
 			step.Result = "割り付け比率の異常で停止"
 		case OutcomeContinue:

@@ -19,7 +19,10 @@ import (
 	"abflow/internal/stats"
 )
 
-const minBinaryCount = 10
+const (
+	minBinaryCount = 10
+	srmThreshold   = .001
+)
 
 type Plan struct {
 	ID              ExperimentID   `json:"id"`
@@ -581,13 +584,14 @@ func Analyze(p Plan, d Dataset, stage AnalysisStage, cut, now time.Time) (Report
 	// 0.001 is the project's SRM threshold; it is not a universal cutoff.
 	// Microsoft documents its different threshold (0.0005):
 	// https://www.microsoft.com/en-us/research/articles/diagnosing-sample-ratio-mismatch-in-a-b-testing/
-	if r.SRMP < .001 {
+	if r.SRMP < srmThreshold {
 		r.Outcome = OutcomeStopped
-		if stage == AnalysisAA {
-			r.Outcome = OutcomeAAFailed
-		}
 		r.Reason = "SRM p < 0.001; no effect test performed"
 		r.Means = nil
+		if stage == AnalysisAA {
+			r.Outcome = OutcomeAAFailed
+			r.Reason = r.aaFailure(p).reason()
+		}
 		return r, nil
 	}
 	// Minimum sample and binary event counts are local screening heuristics,
@@ -669,7 +673,7 @@ func Analyze(p Plan, d Dataset, stage AnalysisStage, cut, now time.Time) (Report
 		r.Outcome = OutcomeAAPassed
 		if anySig {
 			r.Outcome = OutcomeAAFailed
-			r.Reason = "historical A/A detected a difference; no reseeding"
+			r.Reason = r.aaFailure(p).reason()
 		}
 		r.BetterThanControl = nil
 		r.WorseThanControl = nil
@@ -750,6 +754,11 @@ func (s Store) run(id ExperimentID, stage AnalysisStage, cut time.Time, read fun
 func (s Store) PublicStatus(id ExperimentID) (State, error) {
 	st, err := s.Load(id)
 	st.FirstIDs = nil
+	if err == nil && st.Status == StatusAAFailed {
+		// Older reports stored an English reason. Leave the saved snapshot intact.
+		r := &st.Reports[0]
+		r.Reason = r.aaFailure(st.Plan).reason()
+	}
 	if err == nil && st.Status == StatusComplete {
 		last := &st.Reports[len(st.Reports)-1]
 		if last.Reason == "" {
