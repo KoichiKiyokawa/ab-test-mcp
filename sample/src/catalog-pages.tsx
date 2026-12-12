@@ -1,7 +1,7 @@
 import { useLocation, useNavigate, useParams } from "@solidjs/router";
 import { createMemo, createSignal, For, Loading, Show } from "solid-js";
-import { getHomeGroup } from "./assignment";
-import { categories, categoryName, findProduct, products, type Product, yen } from "./catalog";
+import { getGroup, getHomeGroup } from "./assignment";
+import { categories, categoryName, findProduct, freeShippingAt, products, type Product, shippingFee, yen } from "./catalog";
 import { useShop } from "./shop";
 import { Breadcrumbs, EmptyState, Icon, ProductCard, ProductPhoto } from "./ui";
 
@@ -106,6 +106,23 @@ export function ProductPage() {
   );
 }
 
+function ProductShipping(props: { quantity: number; subtotal: number }) {
+  const group = createMemo(() => getGroup("product-shipping"));
+  const fee = () => shippingFee(props.subtotal);
+
+  return (
+    <Loading>
+      <Show when={group() === 1}>
+        <p class="shipping-note" aria-live="polite" aria-atomic="true">
+          この商品を{props.quantity}点追加すると、商品合計は{yen(props.subtotal)}です。<br />
+          <strong>{fee() ? `送料${yen(fee())}` : "送料無料"}</strong>
+          {fee() ? `（あと${yen(freeShippingAt - props.subtotal)}で送料無料）` : `（商品合計${yen(freeShippingAt)}以上）`}
+        </p>
+      </Show>
+    </Loading>
+  );
+}
+
 function ProductDetail(props: { product: Product }) {
   const shop = useShop();
   const [quantity, setQuantity] = createSignal(1);
@@ -139,6 +156,9 @@ function ProductDetail(props: { product: Product }) {
             </select></label>
             <button class="button button-primary" type="button" disabled={!available()} onClick={addToCart}><Icon name="bag" />カートに入れる</button>
           </div>
+          <Show when={available() > 0}>
+            <ProductShipping quantity={quantity()} subtotal={shop.subtotal() + props.product.price * quantity()} />
+          </Show>
           <p class="cart-notice" role="status">{notice()} <Show when={notice() || (shop.inventory(props.product) > 0 && !available())}><a href="/cart">カートを見る</a></Show></p>
           <dl class="product-specs"><div><dt>素材</dt><dd>{props.product.material}</dd></div><div><dt>サイズ</dt><dd>{props.product.size}</dd></div></dl>
         </div>
