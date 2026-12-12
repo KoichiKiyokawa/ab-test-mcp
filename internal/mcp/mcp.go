@@ -374,7 +374,7 @@ func Serve(s abflow.Store, in io.Reader, out io.Writer) error {
 							} else if stage == abflow.AnalysisLook2 {
 								label = "最終判定"
 							}
-							msg := fmt.Sprintf("%sを実行しますか？\n実験：%s\n指標：%s\n集計終了日時：%s。", label, a.ID, st.Plan.Metric, displayTime(cut))
+							msg := fmt.Sprintf("%sを実行しますか？\n実験：%s\n指標：%s\n集計終了日時：%s。", label, a.ID, st.Plan.Metric, abflow.DisplayTime(cut))
 							if stage == abflow.AnalysisAA {
 								msg += "開始前の登録済み履歴スナップショットを使います。"
 							} else {

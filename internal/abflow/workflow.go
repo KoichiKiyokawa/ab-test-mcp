@@ -352,6 +352,15 @@ func (s Store) register(p Plan, prepare func(Plan) error) (State, error) {
 	return st, s.Save(st)
 }
 
+// DisplayTime keeps registration and decision times in the same local time zone.
+func DisplayTime(t time.Time) string {
+	t = t.Local()
+	if t.Second() != 0 || t.Nanosecond() != 0 {
+		return t.Format("2006年1月2日 15:04:05.999999999 (UTC-07:00)")
+	}
+	return t.Format("2006年1月2日 15:04 (UTC-07:00)")
+}
+
 func (st State) Next(now time.Time) (AnalysisStage, time.Time, error) {
 	p := st.Plan
 	switch st.Status {
@@ -362,7 +371,7 @@ func (st State) Next(now time.Time) (AnalysisStage, time.Time, error) {
 		return AnalysisAA, p.HistoricalEnd, nil
 	case StatusAAPassed:
 		if now.Before(p.Cut(Look1)) {
-			return "", time.Time{}, fmt.Errorf("look1 not yet allowed: %s", p.Cut(Look1).Format(time.RFC3339))
+			return "", time.Time{}, fmt.Errorf("中間判定は%sから実行できます。", DisplayTime(p.Cut(Look1)))
 		}
 		if !now.Before(p.Cut(Look2)) {
 			return "", time.Time{}, fmt.Errorf("look1 window missed; cannot backfill after look2 cutoff")
@@ -370,7 +379,7 @@ func (st State) Next(now time.Time) (AnalysisStage, time.Time, error) {
 		return AnalysisLook1, p.Cut(Look1), nil
 	case StatusLook1Done:
 		if now.Before(p.Cut(Look2)) {
-			return "", time.Time{}, fmt.Errorf("look2 not yet allowed: %s", p.Cut(Look2).Format(time.RFC3339))
+			return "", time.Time{}, fmt.Errorf("最終判定は%sから実行できます。", DisplayTime(p.Cut(Look2)))
 		}
 		return AnalysisLook2, p.Cut(Look2), nil
 	default:
@@ -633,8 +642,10 @@ func Analyze(p Plan, d Dataset, stage AnalysisStage, cut, now time.Time) (Report
 			}
 		}
 	}
-	r.Outcome = OutcomeContinue
-	if stage == AnalysisLook2 {
+	if stage == AnalysisLook1 {
+		r.Outcome = OutcomeContinue
+		r.Reason = fmt.Sprintf("中間判定では実験期間の途中までのデータを使うため、有意差の有無にかかわらず採用の判断は保留してください。%sの最終判定まで実験を継続してください。", DisplayTime(p.Cut(Look2)))
+	} else {
 		r.Outcome = OutcomeComplete
 		if p.SalesGuardrail != nil {
 			r.SalesGuardrail = p.SalesGuardrail
