@@ -134,6 +134,10 @@ input[type="checkbox"] { accent-color: var(--green); width: 17px; height: 17px; 
 .order-summary > .button, .order-summary > .text-link { margin-top: 16px; }
 .order-summary > .text-link { display: inline-block; }
 .shipping-note { margin-top: 9px; color: var(--green); font-size: 13px; }
+.shipping-suggestion { display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: 9px 12px; align-items: center; margin-top: 9px; padding: 12px; border-radius: 5px; background: #fffefa; font-size: 14px; }
+.shipping-suggestion:hover { background: var(--paper); }
+.shipping-suggestion div p { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px; margin-top: 4px; }
+.shipping-suggestion > p { grid-column: 1 / -1; font-size: 13px; color: var(--green); }
 .checkout-form, .auth-form, .form-section { display: grid; gap: 14px; }
 .form-section, .auth-form { background: #fffefa; border: 1px solid var(--line); padding: clamp(16px, 3vw, 24px); border-radius: 5px; }
 .form-section h2 { margin-bottom: 0; }
