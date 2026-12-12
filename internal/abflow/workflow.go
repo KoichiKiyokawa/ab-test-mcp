@@ -44,7 +44,8 @@ type Plan struct {
 	Candidates      []Candidate    `json:"candidates,omitempty"`
 	HistoricalSHA   string         `json:"historical_sha256,omitempty"`
 
-	SalesGuardrail *SalesGuardrail `json:"sales_guardrail,omitempty"`
+	SalesGuardrail *SalesGuardrail   `json:"sales_guardrail,omitempty"`
+	Sequential     *SequentialDesign `json:"sequential,omitempty"`
 }
 
 // SalesGuardrail is a decision criterion reviewed separately from the primary metric.
@@ -108,7 +109,7 @@ func (p Plan) validateDesign() error {
 	if g := p.SalesGuardrail; g != nil && (!stats.Finite(g.MaxDeclinePercent) || g.MaxDeclinePercent < 0 || g.MaxDeclinePercent > 100) {
 		return fmt.Errorf("sales guardrail decline must be between 0 and 100 percent")
 	}
-	return nil
+	return p.validateSequential()
 }
 
 func Digest(b []byte) string {
@@ -175,6 +176,15 @@ func (r Report) decisionReason(p Plan) string {
 		reason = "現行版と各変更版のみを比較する計画のため、全グループの中で勝者を確定できません。変更版同士の優劣や同等性は判断できません。"
 	default:
 		reason = "他のすべてのグループよりも主指標が有意に優れたグループがなく、勝者を確定できませんでした。有意差を確認できなかったグループ同士が同等とは限りません。"
+	}
+	if r.Stage == AnalysisLook1 {
+		finding := "主指標に有意差を確認した"
+		if p.Groups > 2 && p.ComparisonMode == CompareControl {
+			finding = "現行版とのすべての比較で主指標に有意差を確認した"
+		}
+		reason = "中間判定で" + finding + "ため、検定を早期終了しました。本分析は行いません。" + reason
+	} else {
+		reason = "最終判定（本分析）が完了しました。" + reason
 	}
 	if r.CUPED != nil {
 		reason += "調整前の平均は means です。検定には CUPED 調整後の平均（cuped.adjusted_means）を使いました。" +
@@ -276,9 +286,11 @@ func (st State) ValidateState() error {
 	case StatusLook1Done:
 		ok = n == 2 && r[0].Outcome == OutcomeAAPassed && r[1].Outcome == OutcomeContinue && len(st.FirstIDs) > 0
 	case StatusStopped:
-		ok = n >= 2 && n <= 3 && r[0].Outcome == OutcomeAAPassed && r[n-1].Outcome == OutcomeStopped
+		ok = (n == 2 || n == 3 && r[1].Outcome == OutcomeContinue) &&
+			r[0].Outcome == OutcomeAAPassed && r[n-1].Outcome == OutcomeStopped
 	case StatusComplete:
-		ok = n == 3 && r[0].Outcome == OutcomeAAPassed && r[1].Outcome == OutcomeContinue && r[2].Outcome == OutcomeComplete
+		ok = (n == 2 && st.Plan.Sequential != nil || n == 3 && r[1].Outcome == OutcomeContinue) &&
+			r[0].Outcome == OutcomeAAPassed && r[n-1].Outcome == OutcomeComplete && len(st.FirstIDs) == 0
 	}
 	if !ok {
 		return fmt.Errorf("inconsistent state")
@@ -332,6 +344,9 @@ func (s Store) Register(p Plan) (State, error) {
 
 func (s Store) register(p Plan, prepare func(Plan) error) (State, error) {
 	var st State
+	if p.Sequential == nil {
+		p.Sequential = newSequentialDesign(p.Pairs())
+	}
 	if err := p.Validate(); err != nil {
 		return st, err
 	}
@@ -523,19 +538,15 @@ func Analyze(p Plan, d Dataset, stage AnalysisStage, cut, now time.Time) (Report
 	if !stage.Valid() {
 		return Report{}, fmt.Errorf("invalid analysis stage %q", stage)
 	}
-	// Bonferroni (union bound): sum of per-test alpha across two looks and
-	// P planned comparisons is 2*P*(0.025/P) = 0.05, without assuming independence.
-	// The A/A checks use a separate family. Requires valid marginal p-values.
-	// https://online.stat.psu.edu/stat505/Lesson05
+	if err := p.validateSequential(); err != nil {
+		return Report{}, err
+	}
 	r := Report{
 		Stage:    stage,
 		Cutoff:   cut,
 		Executed: now,
 		DataSHA:  d.SHA,
-		Alpha:    .025 / float64(p.Pairs()),
-	}
-	if stage == AnalysisAA {
-		r.Alpha = .05 / float64(p.Pairs())
+		Alpha:    p.alpha(stage),
 	}
 	// Pearson chi-square goodness-of-fit for SRM, with fixed bucket probabilities.
 	// Fabijan et al. (2019), Diagnosing Sample Ratio Mismatch:
@@ -660,28 +671,17 @@ func Analyze(p Plan, d Dataset, stage AnalysisStage, cut, now time.Time) (Report
 		r.WorseThanControl = nil
 		return r, nil
 	}
-	// Local decision rule: a unique best group must significantly beat every
-	// other group in the planned pairwise comparisons at the final look.
-	if stage == AnalysisLook2 && p.SalesGuardrail == nil && (p.ComparisonMode == CompareAll || p.Groups == 2) {
-		for i, n := range wins {
-			if n == p.Groups-1 {
-				v := GroupID(i)
-				r.BestGroup = &v
-			}
-		}
-	}
-	if stage == AnalysisLook1 {
-		r.Outcome = OutcomeContinue
-		r.Reason = fmt.Sprintf("中間判定では実験期間の途中までのデータを使うため、有意差の有無にかかわらず採用の判断は保留してください。%sの最終判定まで実験を継続してください。", DisplayTime(p.Cut(Look2)))
-	} else {
-		r.Outcome = OutcomeComplete
-		r.SalesGuardrail = p.SalesGuardrail
-		r.Reason = r.decisionReason(p)
-	}
+	r.decide(p, wins)
 	return r, nil
 }
 
 func (s Store) Run(id ExperimentID, stage AnalysisStage, cut time.Time, b []byte) (Report, error) {
+	return s.run(id, stage, cut, func(Plan, AnalysisStage) ([]byte, error) { return b, nil })
+}
+
+// Hold the state lock from the eligibility check through the snapshot read
+// and save, so a delayed confirmation cannot query an already completed look.
+func (s Store) run(id ExperimentID, stage AnalysisStage, cut time.Time, read func(Plan, AnalysisStage) ([]byte, error)) (Report, error) {
 	var r Report
 	unlock, err := s.lock(id)
 	if err != nil {
@@ -692,13 +692,21 @@ func (s Store) Run(id ExperimentID, stage AnalysisStage, cut time.Time, b []byte
 	if err != nil {
 		return r, err
 	}
-	now := s.NowUTC()
-	actual, c, err := st.Next(now)
+	actual, c, err := st.Next(s.NowUTC())
 	if err != nil {
 		return r, err
 	}
 	if stage != actual || !cut.Equal(c) {
 		return r, fmt.Errorf("stage or cutoff changed; re-confirm")
+	}
+	b, err := read(st.Plan, stage)
+	if err != nil {
+		return r, err
+	}
+	// A slow snapshot may cross the start or final cutoff.
+	now := s.NowUTC()
+	if _, _, err := st.Next(now); err != nil {
+		return r, err
 	}
 	d, err := ReadData(b, st.Plan, stage)
 	if err != nil {

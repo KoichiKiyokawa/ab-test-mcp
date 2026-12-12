@@ -90,6 +90,7 @@ func (d Draft) Plan() Plan {
 		TargetMDE:       d.TargetMDE,
 		UseCUPED:        d.UseCUPED,
 		SalesGuardrail:  d.SalesGuardrail,
+		Sequential:      newSequentialDesign(d.ComparisonMode.Pairs(d.Groups)),
 	}
 }
 
@@ -308,11 +309,9 @@ func (s Store) Candidates(d Draft) ([]Candidate, error) {
 		// Two independent means, common variance, normal approximation:
 		// https://doi.org/10.1111/1475-5890.70005
 		// Normal quantile via erfc inverse: https://dlmf.nist.gov/7.1
-		// alpha = 0.025/P follows the two-look Bonferroni allocation in Analyze.
-		// Historical final-duration N and variance are planning estimates, not a
-		// guarantee of 80% power at the interim look or across the entire experiment.
-		// Two-sided normal approximation at each look, 80% marginal power; no independence assumption between looks.
-		z := math.Sqrt2 * math.Erfcinv(.025/float64(p.Pairs()))
+		// Approximate 80% marginal power at the planned final boundary.
+		// This does not estimate the probability of stopping at either look.
+		z := math.Sqrt2 * math.Erfcinv(p.Sequential.FinalAlpha)
 		zp := math.Sqrt2 * math.Erfcinv(.4)
 		mde := (z + zp) * math.Sqrt(varForMDE*(1/n1+1/n2))
 		c.SD = math.Sqrt(varForMDE)
@@ -354,24 +353,24 @@ func (s Store) registerDraft(d Draft, cs []Candidate, days DurationDays, confirm
 }
 
 func (s Store) RunDuck(id ExperimentID, stage AnalysisStage, cut time.Time) (Report, error) {
-	st, err := s.Load(id)
-	if err != nil {
-		return Report{}, err
-	}
-	days := int(st.Plan.Look2Days)
+	return s.run(id, stage, cut, s.readSnapshot)
+}
+
+func (s Store) readSnapshot(p Plan, stage AnalysisStage) ([]byte, error) {
+	days := int(p.Look2Days)
 	if stage == AnalysisLook1 {
-		days = st.Plan.Look1Days
+		days = p.Look1Days
 	}
-	q, err := SnapshotSQL(st.Plan, stage.SnapshotStage(), days)
+	q, err := SnapshotSQL(p, stage.SnapshotStage(), days)
 	if err != nil {
-		return Report{}, err
+		return nil, err
 	}
-	b, err := s.query(st.Plan.Database, q)
+	b, err := s.query(p.Database, q)
 	if err != nil {
-		return Report{}, err
+		return nil, err
 	}
-	if stage == AnalysisAA && Digest(b) != st.Plan.HistoricalSHA {
-		return Report{}, fmt.Errorf("historical snapshot changed since planning")
+	if stage == AnalysisAA && Digest(b) != p.HistoricalSHA {
+		return nil, fmt.Errorf("historical snapshot changed since planning")
 	}
-	return s.Run(id, stage, cut, b)
+	return b, nil
 }

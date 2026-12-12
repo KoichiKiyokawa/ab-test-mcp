@@ -93,7 +93,7 @@ func toolsList() []obj {
 	return []obj{
 		tool(ToolRegister, "Register an experiment through Japanese forms. Pass sample=true when requested, or relay goal, metric and database only if the user already stated them. The user confirms the final plan.", registerSchema()),
 		tool(ToolKPIAdd, "Add a reusable team KPI. For 「KPIを足す」 without details, ask in chat what the user wants to measure, e.g. 「何を測りたいですか？ たとえば『返品したユーザーの割合を減らしたい』です」. Once described, prepare the draft from the conversation and pass it to this tool. Ask one plain-language question in chat if the meaning or desired direction is unclear. The user confirms the proposed KPI once in Japanese.", kpiDraftSchema()),
-		tool(ToolNext, "Run exactly the next permissible stage (historical A/A, look1, or look2). The server requests confirmation directly from the user, then queries the registered DuckDB table.", schema(obj{"id": str("Experiment ID")}, "id")),
+		tool(ToolNext, "Run one allowed stage after the user confirms the data. Run look2 only if look1 returned CONTINUE. COMPLETE at either look is terminal. Review saved results using ab_status.", schema(obj{"id": str("Experiment ID")}, "id")),
 		tool(ToolStatus, "Return the persisted experiment plan and completed reports; never calculates a new test.", schema(obj{"id": str("Experiment ID")}, "id")),
 		tool(ToolSQL, "Generate deterministic DuckDB assignment SQL for a prepared per-user table. No SQL execution.", schema(obj{"id": str("Experiment ID"), "table": str("Source table"), "stage": en("Stage", string(abflow.StageAA), string(abflow.StageAB))}, "id", "table", "stage")),
 	}
@@ -275,7 +275,7 @@ func Serve(s abflow.Store, in io.Reader, out io.Writer) error {
 				"protocolVersion": string(version),
 				"capabilities":    obj{"tools": obj{}},
 				"serverInfo":      obj{"name": "abflow", "version": "0.1.0"},
-				"instructions":    "For a new KPI, ask in chat what to measure if unclear, then pass the conversation-based draft to ab_kpi_add. Call ab_register, then ab_next for each allowed stage. Only relay values the user already provided. Wait for the user to answer every form. If a report contains sales_guardrail_pending_review, report the primary results and defer adoption until sales are verified.",
+				"instructions":    "For a new KPI, ask in chat what to measure if unclear, then pass the conversation-based draft to ab_kpi_add. Call ab_register, then ab_next for each allowed stage. Only relay values the user already provided. Wait for the user to answer every form. Run look2 only after CONTINUE at look1. COMPLETE ends testing even at look1. Report a winner only if the completed report has best_group. If a report contains sales_guardrail_pending_review, report the primary results and defer adoption until sales are verified.",
 			}); err != nil {
 				return err
 			}
@@ -372,7 +372,7 @@ func Serve(s abflow.Store, in io.Reader, out io.Writer) error {
 							if stage == abflow.AnalysisAA {
 								label = "開始前の確認（A/Aテスト）"
 							} else if stage == abflow.AnalysisLook2 {
-								label = "最終判定"
+								label = "本分析（最終判定）"
 							}
 							msg := fmt.Sprintf("%sを実行しますか？\n実験：%s\n指標：%s\n集計終了日時：%s。", label, a.ID, st.Plan.Metric, abflow.DisplayTime(cut))
 							if stage == abflow.AnalysisAA {
@@ -381,7 +381,12 @@ func Serve(s abflow.Store, in io.Reader, out io.Writer) error {
 								msg += "実験開始から集計終了日時までのデータを使います。実際の割付ログを含めてください。"
 							}
 							msg += "未購入・未発生の0を含め、登録条件と一致するDuckDBテーブルを確認してください。"
-							if stage == abflow.AnalysisLook2 && st.Plan.SalesGuardrail != nil {
+							if stage == abflow.AnalysisLook1 {
+								msg += "\n" + sequentialSummary(st.Plan)
+							} else if stage == abflow.AnalysisLook2 && st.Plan.Sequential != nil {
+								msg += fmt.Sprintf("\n本分析での各比較の両側 p 値の上限は約%.6gです。これが最後の判定です。", st.Plan.Sequential.FinalAlpha)
+							}
+							if stage != abflow.AnalysisAA && st.Plan.SalesGuardrail != nil {
 								msg += "\n継続率を分析します。採用前に売上ガードレールを別途確認してください。"
 							}
 							request = obj{

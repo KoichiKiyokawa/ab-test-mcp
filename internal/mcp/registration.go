@@ -105,7 +105,7 @@ func (r *registration) start(s abflow.Store, args registerArgs) (obj, error) {
 func (r *registration) sampleForm(s abflow.Store) obj {
 	r.draft.Start = suggestedStart(s)
 	msg := "合成データで、現行版と変更版の購入率を比べます。\n"
-	msg += registrationSchedule(r.draft.Start, abflow.Duration7) + "\nこの内容で始めますか？"
+	msg += registrationSchedule(r.draft.Start, abflow.Duration7) + "\n" + sequentialSummary(r.draft.Plan()) + "\nこの内容で始めますか？"
 	return r.form(confirmSample, msg, obj{"action": en("サンプル実験", approvePlan, cancelPlan)}, "action")
 }
 
@@ -288,7 +288,7 @@ func (r *registration) durationForm() obj {
 	p := r.draft.Plan()
 	msg := ""
 	if r.draft.SalesGuardrail != nil {
-		msg += "\nここで選ぶ期間が継続率の最終観測期間です。中間判定では開始から中間判定日までを集計します。"
+		msg += "\nここで選ぶ期間が継続率の最終観測期間です。早期終了した場合、結果は中間判定までの継続率です。"
 	}
 	if r.draft.TargetMDE > 0 {
 		msg += " 希望する差は" + r.effect(r.draft.TargetMDE) + "です。"
@@ -321,7 +321,7 @@ func (r *registration) durationForm() obj {
 		msg = "選べる期間がありません。グループ数や主指標を見直すか、事前データを増やしてからやり直してください。" + msg
 		values = append(values, editMetric, cancelPlan)
 	} else {
-		intro := "過去と同じくらいのデータが集まる場合に、最終判定で約8割の確率で見つかる差の目安です。"
+		intro := "過去と同じくらいのデータが集まる場合に、本分析の基準で約8割の確率で見つかる差の目安です。早期終了はこの見積もりに含みません。"
 		if r.draft.UseCUPED {
 			intro += "開始前の指標を使い、CUPEDでばらつきを調整済みです。"
 		} else if r.draft.MetricType == abflow.MetricBinary {
@@ -364,10 +364,27 @@ func suggestedStart(s abflow.Store) time.Time {
 
 func registrationSchedule(start time.Time, days abflow.DurationDays) string {
 	p := abflow.Plan{Start: start, Look1Days: days.Look1Days(), Look2Days: days}
-	return fmt.Sprintf("実験期間：%d日間\n開始：%s\n中間判定：%sから（開始の%d日後）\n最終判定：%sから（開始の%d日後）",
+	return fmt.Sprintf("実験期間：最長%d日間\n開始：%s\n中間判定：%sから（開始の%d日後）\n本分析（継続時のみ）：%sから（開始の%d日後）",
 		days, abflow.DisplayTime(start),
 		abflow.DisplayTime(p.Cut(abflow.Look1)), p.Look1Days,
 		abflow.DisplayTime(p.Cut(abflow.Look2)), p.Look2Days)
+}
+
+func sequentialSummary(p abflow.Plan) string {
+	d := p.Sequential
+	if d == nil {
+		return "登録時の計画に従い、中間判定後も本分析まで継続します。"
+	}
+	condition := "中間で改善または悪化が有意なら"
+	if p.Groups > 2 {
+		if p.ComparisonMode == abflow.CompareAll {
+			condition = "中間で他の全グループに有意に勝るグループがあれば"
+		} else {
+			condition = "中間で現行版との全比較が有意なら"
+		}
+	}
+	return fmt.Sprintf("O’Brien–Fleming 型の群逐次検定（全体で両側5%%、比較は%d通り）。\n各比較の p 値の上限は中間で約%.6g、本分析で約%.6gです。\n%s、主指標の検定を早期終了します。それ以外は本分析へ進みます。",
+		p.Pairs(), d.InterimAlpha, d.FinalAlpha, condition)
 }
 
 func (r *registration) planForm() obj {
@@ -379,6 +396,7 @@ func (r *registration) planForm() obj {
 	msg := fmt.Sprintf("この内容で登録しますか？\n目的：%s\n主指標：%s（%s）\n対象：%s\n比較：%dグループ。%s\n%s\nデータ：%s\n事前：%s（%s時点）／実験：%s",
 		p.Goal, p.Metric, directionLabel(p.Direction), p.Population, p.Groups, comparison,
 		registrationSchedule(p.Start, r.days), p.Database, p.HistoricalTable, abflow.DisplayTime(p.HistoricalEnd), p.ObservedTable)
+	msg += "\n" + sequentialSummary(p)
 	if p.SalesGuardrail != nil {
 		msg += fmt.Sprintf("\n売上ガードレール：対象ユーザー1人あたりの売上の減少が、現行版比で%g%%以内かを採用前に別途確認します。この判定では継続率を分析します。", p.SalesGuardrail.MaxDeclinePercent)
 	}

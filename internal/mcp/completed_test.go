@@ -23,6 +23,7 @@ func TestCompletedExperiment(t *testing.T) {
 	}.Plan()
 	p.Salt = "00000000000000000000000000000000"
 	// Earlier versions saved completed reports without a reason.
+	p.Sequential = nil
 	st := abflow.State{Version: 1, Plan: p, PlanSHA: abflow.PlanHash(p), Status: abflow.StatusComplete, Reports: []abflow.Report{
 		{Stage: abflow.AnalysisAA, Outcome: abflow.OutcomeAAPassed},
 		{Stage: abflow.AnalysisLook1, Outcome: abflow.OutcomeContinue},
