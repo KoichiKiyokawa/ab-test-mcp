@@ -64,7 +64,7 @@ footer{margin-top:26px;border-top:1px solid var(--line);padding-top:16px}
 <body>
 <main>
 <header>
-  <div><strong class="brand">abflow</strong>A/B テスト報告書</div>
+  <div><strong class="brand">abflow</strong>{{if .AA}}事前確認（A/A）報告書{{else}}A/B テスト報告書{{end}}</div>
   {{if .Synthetic}}<div class="simulation">合成データによるシミュレーション</div>{{end}}
 </header>
 <div class="summary">
@@ -74,6 +74,26 @@ footer{margin-top:26px;border-top:1px solid var(--line);padding-top:16px}
   <p class="explanation">{{.Explanation}}</p>
   {{with .Guardrail}}<p class="guard">{{.}}</p>{{end}}
 </div>
+{{with .AA}}
+<section>
+  <div class="heading"><h2>過去データの集計</h2><span class="meta">{{$.Metric}}</span></div>
+  <dl>
+  {{range $.HistoricalGroups}}
+    <div><dt>{{.Label}}</dt><dd>{{.N}}{{if .Observed}}<br>主指標　<strong>{{.Observed}}</strong>{{with .Adjusted}}（調整後 {{.}}）{{end}}{{end}}</dd></div>
+  {{else}}
+    <div><dt>人数</dt><dd>記録なし</dd></div>
+  {{end}}
+  </dl>
+</section>
+<section>
+  <div class="heading"><h2>停止の根拠</h2></div>
+  {{with .Allocation}}<p>{{.}}</p>{{end}}
+  {{with .Metric}}<p>{{.}}</p>{{end}}
+  {{range .Pairs}}<p class="finding">{{.}}</p>{{end}}
+  <p class="notes">判定には丸める前の数値を使います。</p>
+  <p class="guard"><strong>次に確認する点　</strong>{{.Checks}}</p>
+</section>
+{{end}}
 {{if .Groups}}
 <section>
   <div class="heading"><h2>主指標の結果</h2><span class="meta">{{.Direction}}</span></div>
@@ -106,10 +126,12 @@ footer{margin-top:26px;border-top:1px solid var(--line);padding-top:16px}
   <div class="heading"><h2>実験の概要</h2></div>
   <dl>
     <div><dt>対象者</dt><dd>{{.Population}}</dd></div>
+    {{if not .AA}}
     {{if not .Groups}}<div><dt>主指標</dt><dd>{{.Metric}} ／ {{.Direction}}</dd></div>{{end}}
     <div><dt>開始日時</dt><dd>{{.Start}}</dd></div>
     {{with .Cutoff}}<div><dt>今回の集計終了</dt><dd>{{.}}</dd></div>{{end}}
     <div><dt>当初の計画</dt><dd>{{.Schedule}}<br>本分析の予定日時は {{.End}} です。{{if .Early}}早期終了のため実施しません。{{end}}</dd></div>
+    {{end}}
   </dl>
 </section>
 {{if .Steps}}
