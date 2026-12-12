@@ -87,7 +87,7 @@ type reportPage struct {
 	Goal, Population, Metric, Direction, Method, Design string
 	Phase, Title, Explanation, Guardrail                string
 	Start, Cutoff, End, Schedule                        string
-	Confidence, Adjustment                              string
+	Confidence, Adjustment, DetectableEffect            string
 	Lead, Change, PairNote                              string
 	Synthetic, Binary, Adjusted, Early                  bool
 	Groups                                              []groupRow
@@ -220,6 +220,13 @@ func (v *reportPage) comparisonLabel() string {
 	return name
 }
 
+func (m MetricType) FormatPlanningEffect(value float64) string {
+	if m == MetricBinary {
+		return fmt.Sprintf("%.3gポイント", value*100)
+	}
+	return fmt.Sprintf("%.3g", value)
+}
+
 func (v *reportPage) delta(x float64) string {
 	if x == 0 {
 		return "0"
@@ -308,6 +315,12 @@ func buildReport(st State, synthetic bool) (reportPage, error) {
 	v := reportPage{Goal: p.Goal, Metric: p.Metric, Population: p.Population, Binary: p.MetricType == MetricBinary,
 		Synthetic: synthetic, Direction: "高いほど良い", Start: DisplayTime(p.Start), End: DisplayTime(p.Cut(Look2)),
 		Schedule: fmt.Sprintf("最長%d日間。開始%d日後に中間判定を行います。", p.Look2Days, p.Look1Days)}
+	for _, c := range p.Candidates {
+		if c.Days == p.Look2Days && c.MDE > 0 {
+			v.DetectableEffect = fmt.Sprintf("%d日間で約%s", c.Days, p.MetricType.FormatPlanningEffect(c.MDE))
+			break
+		}
+	}
 	if p.Direction == DirectionLower {
 		v.Direction = "低いほど良い"
 	}

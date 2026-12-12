@@ -240,6 +240,7 @@ footer{border-top:1px solid var(--line);margin-top:24px;padding-top:12px}
     <div><dt>開始日時</dt><dd>{{.Start}}</dd></div>
     {{with .Cutoff}}<div><dt>今回の集計終了</dt><dd>{{.}}</dd></div>{{end}}
     <div><dt>当初の計画</dt><dd>{{.Schedule}} 本分析の予定日時は {{.End}} です。{{if .Early}}早期終了のため実施しません。{{end}}</dd></div>
+    {{with .DetectableEffect}}<div><dt>検出できる差の目安</dt><dd>{{.}}。本分析で約80%の確率で検出できる差の事前見積もりです。有意差の判定基準ではありません。</dd></div>{{end}}
   </dl>
 </section>
 {{end}}
