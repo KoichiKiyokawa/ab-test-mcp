@@ -1,6 +1,6 @@
 import { useLocation, useNavigate, useParams } from "@solidjs/router";
 import { createMemo, createSignal, For, Loading, Show } from "solid-js";
-import { getHomeGroup } from "./assignment";
+import { getGroup, getHomeGroup } from "./assignment";
 import { categories, categoryName, findProduct, products, type Product, yen } from "./catalog";
 import { useShop } from "./shop";
 import { Breadcrumbs, EmptyState, Icon, ProductCard, ProductPhoto } from "./ui";
@@ -112,6 +112,13 @@ function ProductDetail(props: { product: Product }) {
   const [notice, setNotice] = createSignal("");
   const available = () => Math.max(0, shop.inventory(props.product) - shop.quantityOf(props.product.id));
 
+  const alternatives = createMemo(() => {
+    if (shop.inventory(props.product) > 0) return [];
+    return products.filter((candidate) =>
+      candidate.id !== props.product.id && candidate.category === props.product.category &&
+      shop.inventory(candidate) > shop.quantityOf(candidate.id));
+  });
+
   function addToCart() {
     const count = Math.min(quantity(), available());
     if (count <= 0) return;
@@ -143,6 +150,25 @@ function ProductDetail(props: { product: Product }) {
           <dl class="product-specs"><div><dt>素材</dt><dd>{props.product.material}</dd></div><div><dt>サイズ</dt><dd>{props.product.size}</dd></div></dl>
         </div>
       </div>
+      <Show when={alternatives().length > 0}>
+        <StockAlternatives products={alternatives()} />
+      </Show>
     </>
+  );
+}
+
+function StockAlternatives(props: { products: Product[] }) {
+  const group = createMemo(() => getGroup("stock-alternatives"));
+  return (
+    <Loading>
+      <Show when={group() === 1}>
+        <section class="home-section" aria-labelledby="stock-alternatives">
+          <div class="section-heading"><h2 id="stock-alternatives">同じカテゴリの在庫がある商品</h2></div>
+          <div class="product-grid">
+            <For each={props.products}>{(product) => <ProductCard product={product} />}</For>
+          </div>
+        </section>
+      </Show>
+    </Loading>
   );
 }
