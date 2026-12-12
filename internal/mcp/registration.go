@@ -266,6 +266,16 @@ func (r *registration) effect(value float64) string {
 	return fmt.Sprintf("%.3g", value)
 }
 
+func (r *registration) durationHistory(c abflow.Candidate) string {
+	var metric string
+	if r.draft.MetricType == abflow.MetricBinary {
+		metric = fmt.Sprintf("%sは%.5g%%", r.metricChoice, c.Mean*100)
+	} else {
+		metric = fmt.Sprintf("%sの平均は%.5g", r.metricChoice, c.Mean)
+	}
+	return fmt.Sprintf("（事前データの対象者は合計%d人、%s）", c.HistoricalN, metric)
+}
+
 func (r *registration) durationForm() obj {
 	p := r.draft.Plan()
 	msg := ""
@@ -279,25 +289,31 @@ func (r *registration) durationForm() obj {
 	var recommended string
 	for _, c := range r.candidates {
 		label := durationLabel(c.Days)
+		history := r.durationHistory(c)
 		if err := p.CheckDuration(c); err != nil {
-			msg += "\n" + label + "間は選べません。" + err.Error()
+			msg += "\n" + label + "間は選べません" + history + "。" + err.Error()
 			continue
 		}
 		values = append(values, label)
 		if recommended == "" && (r.draft.TargetMDE == 0 || c.MDE <= r.draft.TargetMDE) {
 			recommended = label
 		}
-		msg += "\n" + label + "間なら約" + r.effect(c.MDE) + "の差"
+		msg += "\n" + label + "間なら約" + r.effect(c.MDE) + "の差" + history
 		if r.draft.TargetMDE > 0 && c.MDE > r.draft.TargetMDE {
-			msg += "（希望する差を見つけるには人数が足りない見込み）"
+			msg += "。希望する差を見つけるには人数が足りない見込みです。"
 		}
 	}
 	if len(values) == 0 {
 		msg = "選べる期間がありません。グループ数や主指標を見直すか、事前データを増やしてからやり直してください。" + msg
 		values = append(values, editMetric, cancelPlan)
 	} else {
-		msg = "過去と同じくらいのデータが集まる場合に、最終判定で約8割の確率で見つかる差の目安です。期間を選んでください。" + msg
+		intro := "過去と同じくらいのデータが集まる場合に、最終判定で約8割の確率で見つかる差の目安です。"
+		if r.draft.MetricType == abflow.MetricBinary && !r.draft.UseCUPED {
+			intro += "対象人数が同じ場合、割合が50%に近いほど小さな差を見つけにくくなります。"
+		}
+		msg = intro + "期間を選んでください。" + msg
 	}
+	msg += "\n対象ユーザーと除外条件は「" + editSettings + "」で指定できます。"
 	props := en("実験期間", append(values, editSettings)...)
 	if recommended != "" {
 		props["default"] = recommended
