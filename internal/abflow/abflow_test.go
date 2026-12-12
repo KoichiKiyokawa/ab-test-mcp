@@ -394,7 +394,11 @@ func TestPlanAndWorkflow(t *testing.T) {
 		for i := 0; i < n; i++ {
 			id := UserID(fmt.Sprintf("u%06d", i))
 			g, _ := Group(st.Plan.Salt, StageAB, id, 3)
-			fmt.Fprintf(&b, "%s,%d,%d,%d\n", id, i%19+int(g)*5, g, g)
+			value := i % 19
+			if i >= 7000 {
+				value += int(g) * 5
+			}
+			fmt.Fprintf(&b, "%s,%d,%d,%d\n", id, value, g, g)
 		}
 		return []byte(b.String())
 	}
@@ -429,7 +433,8 @@ func TestPlanAndWorkflow(t *testing.T) {
 	if err != nil || len(fresh.Reports) != 3 {
 		t.Fatal(err)
 	}
-	closeTo(t, fresh.Reports[1].Alpha, .025/3)
+	closeTo(t, fresh.Reports[1].Alpha, st.Plan.Sequential.InterimAlpha)
+	closeTo(t, fresh.Reports[2].Alpha, st.Plan.Sequential.FinalAlpha)
 }
 
 func TestStateIntegrityAndValidation(t *testing.T) {
@@ -476,9 +481,10 @@ func TestStateIntegrityAndValidation(t *testing.T) {
 	}
 }
 
-func TestInterimDecisionWaitsForFinalLook(t *testing.T) {
+func TestLegacyInterimDecisionWaitsForFinalLook(t *testing.T) {
 	p := sampleDraft(time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)).Plan()
 	p.Groups = 2
+	p.Sequential = nil
 	cut := p.Cut(Look1)
 	final := p.Cut(Look2).Local().Format("2006年1月2日 15:04 (UTC-07:00)")
 	for _, delta := range []float64{0, 1} {
@@ -488,6 +494,7 @@ func TestInterimDecisionWaitsForFinalLook(t *testing.T) {
 			d.Groups[1].Add(float64(i%2)+delta, 0)
 		}
 		r, err := Analyze(p, d, AnalysisLook1, cut, cut)
+		closeTo(t, r.Alpha, .025)
 		if err != nil || r.Outcome != OutcomeContinue || r.BestGroup != nil || len(r.Comparisons) != 1 ||
 			r.Comparisons[0].Significant != (delta > 0) || slices.Contains(r.BetterThanControl, GroupID(1)) != (delta > 0) {
 			t.Fatalf("delta=%g: %+v %v", delta, r, err)
@@ -516,8 +523,9 @@ func TestFinalDecision(t *testing.T) {
 		{"two groups beat control", []int{20, 70, 70}, DirectionHigher, -1, []string{"他のすべて", "勝者を確定できません", "同等とは限りません"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := sampleDraft(now).Plan()
-			p.Groups, p.MetricType, p.Direction = len(tc.events), MetricBinary, tc.direction
+			draft := sampleDraft(now)
+			draft.Groups, draft.MetricType, draft.Direction = len(tc.events), MetricBinary, tc.direction
+			p := draft.Plan()
 			d := Dataset{Groups: make([]stats.BivariateMoments, p.Groups), IDs: make([]string, 100*p.Groups)}
 			for g, n := range tc.events {
 				for i := 0; i < 100; i++ {
@@ -547,8 +555,9 @@ func TestFinalDecision(t *testing.T) {
 
 func TestAnalyzeRetentionWithSalesGuardrail(t *testing.T) {
 	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
-	p := sampleDraft(now).Plan()
-	p.Groups = 2
+	draft := sampleDraft(now)
+	draft.Groups = 2
+	p := draft.Plan()
 	p.MetricType = MetricBinary
 	p.Direction = DirectionHigher
 	p.SalesGuardrail = &SalesGuardrail{MaxDeclinePercent: 2.5}
@@ -577,8 +586,9 @@ func TestAnalyzeRetentionWithSalesGuardrail(t *testing.T) {
 
 func TestAnalyzeBinaryControlDirectionAndAAFail(t *testing.T) {
 	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
-	p := sampleDraft(now).Plan()
-	p.ComparisonMode = CompareControl
+	draft := sampleDraft(now)
+	draft.ComparisonMode = CompareControl
+	p := draft.Plan()
 	p.Direction = DirectionLower
 
 	// Control mode with 3 groups: group 1 better (lower), group 2 worse (higher), no BestGroup
@@ -711,7 +721,10 @@ func TestCUPEDWorkflowEndToEnd(t *testing.T) {
 			g, _ := Group(st.Plan.Salt, StageAB, id, 2)
 			x := float64(i % 19)
 			noise := float64((i*7)%5-2) * 0.25
-			y := 1.5*x + 2.0 + noise + float64(g)*0.25
+			y := 1.5*x + 2.0 + noise
+			if i >= 3500 {
+				y += float64(g) * 0.25
+			}
 			fmt.Fprintf(&b, "%s,%.4f,%.4f,%d,%d\n", id, y, x, g, g)
 		}
 		return []byte(b.String())

@@ -22,7 +22,8 @@ func TestRegistrationSchedule(t *testing.T) {
 		for _, want := range []string{
 			"開始：" + abflow.DisplayTime(start),
 			fmt.Sprintf("中間判定：%sから（開始の%d日後）", abflow.DisplayTime(start.Add(time.Duration(interim)*24*time.Hour)), interim),
-			fmt.Sprintf("最終判定：%sから（開始の%d日後）", abflow.DisplayTime(start.Add(time.Duration(final)*24*time.Hour)), final),
+			fmt.Sprintf("本分析（継続時のみ）：%sから（開始の%d日後）", abflow.DisplayTime(start.Add(time.Duration(final)*24*time.Hour)), final),
+			"O’Brien–Fleming", "早期終了", "0.00516579", "0.0479929",
 		} {
 			if !strings.Contains(msg, want) {
 				t.Errorf("missing %q in %q", want, msg)
@@ -58,4 +59,24 @@ func TestRegistrationSchedule(t *testing.T) {
 	check(answer(`{"start":"2027-03-13T01:30:15+09:00"}`), start, 11, 21)
 	answer(`{"action":"期間を変更する"}`)
 	check(answer(`{"duration":"14日"}`), start, 7, 14)
+	answer(`{"action":"期間を変更する"}`)
+	settings := answer(`{"duration":"詳細設定を変更する"}`)
+	props := settings["requestedSchema"].(obj)["properties"].(obj)
+	if _, present := props["canonical_increments"]; present || strings.Contains(settings["message"].(string), "相関") {
+		t.Fatal("the user should not have to choose a correlation model")
+	}
+	answer(`{"groups":3,"comparison":"すべての組み合わせを比較"}`)
+	all := answer(`{"duration":"14日"}`)["message"].(string)
+	for _, want := range []string{"比較は3通り", "他の全グループ", "0.000688094", "0.0163898"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("missing %q in %q", want, all)
+		}
+	}
+	answer(`{"action":"期間を変更する"}`)
+	answer(`{"duration":"詳細設定を変更する"}`)
+	answer(`{"comparison":"現行版と各変更版を比較"}`)
+	control := answer(`{"duration":"14日"}`)["message"].(string)
+	if !strings.Contains(control, "比較は2通り") || !strings.Contains(control, "現行版との全比較") {
+		t.Error(control)
+	}
 }

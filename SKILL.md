@@ -12,6 +12,8 @@ When the user requests A/B experiment design or analysis, call abflow's MCP tool
 - Assignment: `ab_sql` with experiment ID, prepared table name and `aa` or `ab`.
 - Prepare DuckDB tables using the documented schema and the user's agreed metric and population definitions. Include all assigned users, including users with zero outcomes. Actual A/B group must come from exposure logs, not reconstructed assignments.
 - If elicitation is not supported, report the error; do not fabricate approval.
-- Use the server's report verbatim for numerical values and decisions. Do not declare a winner at look1 or when no unique winner is established. If the final report contains `sales_guardrail_pending_review`, give the primary metric results and tell the user to verify sales before deciding whether to adopt the change.
+- Use the server's numerical values and decisions. New experiments use the two-look O’Brien–Fleming design. Follow the stored plan for existing experiments.
+- At `look1`, proceed to `look2` only after `CONTINUE`. If the report says `COMPLETE`, testing has ended, including at the interim look. Use `ab_status` to review results. Never request an extra look.
+- Report a winner only when a completed report contains `best_group` (group 0 is the control). When `sales_guardrail_pending_review` is present, give the primary metric results and tell the user to verify sales before deciding whether to adopt the change.
 
 The server handles enforcement within its own process. Do not directly edit the state files.
