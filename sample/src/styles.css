@@ -148,6 +148,13 @@ input[type="checkbox"] { accent-color: var(--green); width: 17px; height: 17px; 
 .auth-page { max-width: 485px; }
 .auth-alternative { margin-top: 14px; text-align: center; }
 .account-heading { display: flex; justify-content: space-between; align-items: center; margin-bottom: 13px; }
+.reorder-products { margin-bottom: 22px; }
+.reorder-products h2 { font-size: 18px; }
+.reorder-products .product-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px; margin-top: 12px; }
+.reorder-products .product-card a { display: grid; grid-template-columns: 64px 1fr; column-gap: 12px; align-items: center; }
+.reorder-products .product-photo { grid-row: span 2; }
+.reorder-products .product-card h3 { margin-top: 0; align-self: end; }
+.reorder-products .product-card p { align-self: start; }
 .orders-list { display: grid; gap: 13px; }
 .completion-heading { text-align: center; margin: 26px 0; }
 .completion-heading p { margin-top: 7px; color: var(--muted); }
