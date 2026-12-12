@@ -19,7 +19,7 @@ async function mockAssignments(page: Page, group: 0 | 1 | "unavailable") {
 async function signIn(page: Page) {
   await page.goto("/login");
   await page.getByRole("button", { name: "デモ会員でログイン" }).click();
-  await expect(page.getByRole("heading", { name: "注文履歴" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "注文履歴", exact: true, level: 1 })).toBeVisible();
 }
 
 async function openCheckout(page: Page) {
