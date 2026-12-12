@@ -20,7 +20,17 @@ func TestBinaryDurationChoices(t *testing.T) {
 		wantDefault string
 		wantMessage []string
 	}{
-		{"too few events", [3]int{12, 50, 90}, []string{"14日", "21日"}, "14日", []string{"発生12人", "非発生588人", "20人"}},
+		{"same total, different rates", [3]int{150, 180, 210}, []string{"7日", "14日", "21日"}, "7日", []string{
+			"対象人数が同じ場合、割合が50%に近いほど小さな差を見つけにくくなります",
+			"7日間なら約10.9ポイントの差（事前データの対象者は合計600人、カート追加率は25%）",
+			"14日間なら約11.5ポイントの差（事前データの対象者は合計600人、カート追加率は30%）",
+			"21日間なら約12ポイントの差（事前データの対象者は合計600人、カート追加率は35%）",
+			"対象ユーザーと除外条件は「詳細設定を変更する」で指定できます",
+		}},
+		{"too few events", [3]int{12, 50, 90}, []string{"14日", "21日"}, "14日", []string{
+			"7日間は選べません（事前データの対象者は合計600人、カート追加率は2%）",
+			"発生12人", "非発生588人", "20人",
+		}},
 		{"constant durations", [3]int{0, 50, 600}, []string{"14日"}, "14日", []string{"発生0人", "非発生0人", "20人"}},
 		{"all unavailable", [3]int{0, 12, 18}, nil, "", []string{"選べる期間がありません", "発生18人"}},
 	} {
@@ -64,8 +74,10 @@ func TestBinaryDurationChoices(t *testing.T) {
 					break
 				}
 			}
-			if _, err := r.collect(s, json.RawMessage(`{"duration":"7日"}`)); err == nil {
-				t.Error("accepted disabled duration")
+			if !slices.Contains(tc.offered, "7日") {
+				if _, err := r.collect(s, json.RawMessage(`{"duration":"7日"}`)); err == nil {
+					t.Error("accepted disabled duration")
+				}
 			}
 			if len(tc.offered) == 0 {
 				if !slices.Contains(options, cancelPlan) {

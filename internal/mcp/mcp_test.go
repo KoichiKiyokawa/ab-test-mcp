@@ -179,13 +179,21 @@ func TestMCPRegistrationAndTools(t *testing.T) {
 		t.Fatal(props)
 	}
 	msg := v["params"].(obj)["message"].(string)
-	for _, x := range []string{"7日間なら約", "14日間なら約", "21日間なら約"} {
+	for _, x := range []string{
+		"7日間なら約", "14日間なら約", "21日間なら約",
+		"対象者は合計7000人、売上（対象ユーザー1人あたり）の平均は8.9937）",
+		"対象者は合計14000人、売上（対象ユーザー1人あたり）の平均は8.9983）",
+		"対象者は合計21000人、売上（対象ユーザー1人あたり）の平均は8.9983）",
+	} {
 		if !strings.Contains(msg, x) {
 			t.Fatal(msg)
 		}
 	}
 	answer(obj{"duration": "詳細設定を変更する"})
 	answer(obj{"cuped": true})
+	if msg := v["params"].(obj)["message"].(string); !strings.Contains(msg, "対象者は合計7000人、売上（対象ユーザー1人あたり）の平均は15.491）") {
+		t.Fatal(msg)
+	}
 	answer(obj{"duration": "14日"})
 	if files, err := os.ReadDir(s.Dir); err != nil || len(files) != 0 {
 		t.Fatal("registered before user approval", files, err)
@@ -428,7 +436,7 @@ func TestMCPRetentionRegistration(t *testing.T) {
 		t.Fatal(v)
 	}
 	answer(obj{"event": "再購入する", "max_sales_decline_percent": 2.5})
-	if !strings.Contains(params()["message"].(string), "最終観測期間") {
+	if msg := params()["message"].(string); !strings.Contains(msg, "最終観測期間") || !strings.Contains(msg, "対象者は合計120人、継続率は50%") {
 		t.Fatal(v)
 	}
 	answer(obj{"duration": "14日"})
