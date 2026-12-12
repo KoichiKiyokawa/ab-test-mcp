@@ -1,8 +1,12 @@
 package mcp
 
 import (
+	"bytes"
 	"encoding/json"
+	"image"
+	"image/png"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -63,13 +67,35 @@ func TestCompletedExperiment(t *testing.T) {
 	if data, err := os.ReadFile(report.Path); err != nil || !strings.Contains(string(data), p.Metric) {
 		t.Fatalf("expected %q in %q: %v", p.Metric, report.Path, err)
 	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewGray(image.Rect(0, 0, 1, 1))); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(s.Dir, "screen.png")
+	if err := os.WriteFile(path, buf.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	send(obj{"id": 5, "method": "tools/call", "params": obj{"name": "ab_report", "arguments": obj{"id": p.ID, "image_a": path, "image_b": path}}})
+	raw = recv()["result"].(obj)["content"].([]any)[0].(obj)["text"].(string)
+	if err := json.Unmarshal([]byte(raw), &report); err != nil || report.Status != abflow.StatusComplete || report.Synthetic {
+		t.Fatalf("unexpected report with images: %s %v", raw, err)
+	}
+	if data, err := os.ReadFile(report.Path); err != nil || bytes.Count(data, []byte("data:image/png;base64,")) != 2 {
+		t.Fatalf("missing embedded images: %v", err)
+	}
 	for i, args := range []obj{
 		{}, {"id": "bad/id"}, {"id": "missing"},
 		{"id": p.ID, "path": "other.html"},
 		{"id": p.ID, "synthetic": "true"},
 		{"id": p.ID, "synthetic": nil},
+		{"id": p.ID, "image_a": path},
+		{"id": p.ID, "image_b": path},
+		{"id": p.ID, "image_a": nil},
+		{"id": p.ID, "image_a": "", "image_b": ""},
+		{"id": p.ID, "image_b": true},
+		{"id": p.ID, "image_a": path, "image_b": "https://example.org/image.png"},
 	} {
-		send(obj{"id": 5 + i, "method": "tools/call", "params": obj{"name": "ab_report", "arguments": args}})
+		send(obj{"id": 6 + i, "method": "tools/call", "params": obj{"name": "ab_report", "arguments": args}})
 		if result := recv()["result"].(obj); result["isError"] != true {
 			t.Fatalf("ab_report accepted invalid arguments %v: %v", args, result)
 		}
