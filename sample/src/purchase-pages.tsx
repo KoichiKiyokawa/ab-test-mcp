@@ -1,5 +1,6 @@
 import { useLocation, useNavigate } from "@solidjs/router";
 import { createSignal, For, Show } from "solid-js";
+import { FreeShippingSuggestion } from "./cart-threshold";
 import { freeShippingAt, shippingFee, yen } from "./catalog";
 import { demoMember, paymentMethods, type Order, useShop } from "./shop";
 import { Breadcrumbs, EmptyState, Field, Icon, ProductPhoto } from "./ui";
@@ -46,6 +47,7 @@ export function CartPage() {
             <h2>注文の概要</h2><Totals subtotal={shop.subtotal()} shipping={shippingFee(shop.subtotal())} />
             <Show when={shop.subtotal() < freeShippingAt}>
               <p class="shipping-note">あと {yen(freeShippingAt - shop.subtotal())} で送料無料</p>
+              <FreeShippingSuggestion />
             </Show>
             <a class="button button-primary w-full" href="/checkout">購入手続きへ <Icon name="arrow" /></a>
           </aside>
