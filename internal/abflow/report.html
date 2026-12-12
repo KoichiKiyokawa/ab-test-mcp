@@ -6,78 +6,87 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>{{.Title}}｜{{.Metric}}｜abflow</title>
 <style>
-:root{--ink:#182d32;--sub:#536970;--rule:#dce4e6;--wash:#f4f7f8;--sea:#006d63;--amber:#88451a}
+:root{
+  --ink:#222528;
+  --muted:#575f65;
+  --line:#dadde0;
+  --text:0.9375rem;
+  --small:0.8125rem;
+  --title:1.375rem;
+}
 *{box-sizing:border-box}
-body{margin:0;background:#fff;color:var(--ink);font:15px/1.7 system-ui,"Hiragino Sans","Yu Gothic",sans-serif;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;line-break:strict}
-main{max-width:880px;margin:auto;padding:30px clamp(16px,5vw,46px) 50px}
-header,.heading,.phase{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:6px 16px}
-header,.meta,dt,footer,.notes,.step time{font-size:.875rem;color:var(--sub)}
-header{border-bottom:1px solid var(--rule);padding-bottom:16px}
-.brand{font-weight:760;font-size:1.06rem;color:var(--ink);letter-spacing:-.04em;margin-right:16px}
-.simulation{color:var(--amber);font-size:.875rem}
-h1,h2,h3,p,dl,dd{margin:0}
-.summary{margin:24px 0 20px}
-.phase{font-size:.875rem;font-weight:600;color:var(--sea)}
-h1{font-size:1.375rem;line-height:1.47;font-weight:680;letter-spacing:-.025em;margin-top:7px;text-wrap:balance}
-h1 .subject,h1 .effect{display:block;max-width:100%}
-h1 .subject{font-size:1.0625rem;letter-spacing:0;font-weight:580;margin-bottom:5px;text-wrap:pretty;word-break:auto-phrase}
-h1 .effect{font-size:clamp(1.19rem,6vw,1.375rem);line-height:1.4;letter-spacing:-.025em}
-h1 .effect strong{display:inline-block;max-width:100%;color:var(--sea);font-weight:710}
-h2,summary{font-size:1.05rem;font-weight:660;line-height:1.6}
-h3{font-size:1rem;margin-bottom:8px}
-.explanation,.guard{margin-top:12px;color:var(--sub)}
-.guard,.pair-note{color:var(--amber)}
-section{margin-top:26px}
-.heading{margin-bottom:12px}
-table{width:100%;border-collapse:collapse;line-height:1.5}
-th,td{text-align:right;padding:11px 14px;border-bottom:1px solid var(--rule)}
-th:first-child{text-align:left}
-thead th{background:var(--wash);font-weight:520;color:var(--sub);font-size:.875rem;padding:9px 14px}
-tbody th{font-weight:550}
-.results td:last-child{font-size:.9375rem;font-weight:680}
-.notes,.finding,.pair-note{margin-top:9px}
-dl>div,.step{display:grid;grid-template-columns:9.5rem minmax(0,1fr);gap:5px 20px;align-items:baseline;padding:5px 0;break-inside:avoid}
-.step{grid-template-columns:8rem minmax(0,1fr) auto}
-details{border-top:1px solid var(--rule);margin-top:24px}
-summary{cursor:pointer;padding:16px 0}
-summary:focus-visible{outline:2px solid var(--sea);outline-offset:2px}
-.pair{margin-bottom:16px;break-inside:avoid}
-.pair dl{margin-top:8px}
-.pair+.pair{padding-top:16px;border-top:1px solid var(--rule)}
-footer{margin-top:28px;border-top:1px solid var(--rule);padding-top:16px}
-@media(max-width:580px){
- main{padding-top:16px}.summary{margin:24px 0 20px}header{padding-bottom:12px}
- body{font-size:15px}th,td,thead th{padding:10px 5px;font-size:.875rem}
- .results td:last-child{font-size:.875rem} .results:not(.adjusted) tbody th{max-width:6.4em}
- dl>div,.step{display:block;padding:7px 0}
- .step span,.step time{display:block}
- .adjusted thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
- .adjusted tr{display:grid;grid-template-columns:1fr 1fr;gap:6px;border-bottom:1px solid var(--rule);padding:10px 0}
- .adjusted th,.adjusted td{border:0;text-align:left;padding:0}
- .adjusted tbody th{grid-column:1/-1}
- .adjusted td:before{content:attr(data-label);display:block;color:var(--sub);font-size:.82rem;font-weight:400}
+body{
+  margin:0;background:white;color:var(--ink);
+  font:400 var(--text)/1.75 "Hiragino Sans","Hiragino Kaku Gothic ProN","Yu Gothic","Noto Sans CJK JP",Meiryo,sans-serif;
+  font-variant-numeric:tabular-nums;font-synthesis:none;line-break:strict;overflow-wrap:anywhere;
+}
+main{max-width:50rem;margin:0 auto;padding:32px clamp(16px,5vw,40px) 48px}
+h1,h2,h3,p,dl,dd,figure{margin:0}
+h1,h2,h3,th,strong,summary{font:inherit;font-weight:600}
+h1{font-size:var(--title);line-height:1.5;text-wrap:pretty;word-break:auto-phrase}
+header,.heading,.step{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 16px}
+header,.meta,.notes,footer,dt,.step time{color:var(--muted);font-size:var(--small)}
+header{border-bottom:1px solid var(--ink);padding-bottom:10px}
+.summary{margin-top:24px}
+.summary p,h3+p{margin-top:6px}
+.change{display:inline-block;max-width:100%}
+section{margin-top:28px}
+.heading{margin-bottom:10px}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:right;padding:10px 8px;border-bottom:1px solid var(--line);line-height:1.6}
+th:first-child{text-align:left;padding-left:0}
+tr>:last-child{padding-right:0}
+th{font-weight:400}
+thead th{color:var(--muted);font-size:var(--small);padding-top:0;border-bottom-color:var(--muted)}
+dl>div{display:grid;grid-template-columns:9.5rem minmax(0,1fr);gap:4px 16px;align-items:baseline;padding:4px 0;break-inside:avoid}
+.notes,.finding,.pair-note,.pair dl{margin-top:8px}
+details{border-top:1px solid var(--line);margin-top:24px}
+summary{cursor:pointer;padding:14px 0}
+summary:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+.pair{margin-bottom:12px;break-inside:avoid}
+.pair+.pair{padding-top:12px;border-top:1px solid var(--line)}
+.step{padding:6px 0}
+.step time{flex:1}
+footer{border-top:1px solid var(--line);margin-top:24px;padding-top:12px}
+@media(max-width:34rem){
+  main{padding-top:18px}
+  .summary,section{margin-top:20px}
+  th,td{padding:9px 4px}
+  .results:not(.adjusted) tbody th{max-width:6.4em}
+  dl>div{display:block;padding:5px 0}
+  .step time{flex-basis:100%;order:3}
+  .adjusted thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+  .adjusted tr{display:grid;grid-template-columns:1fr 1fr;gap:6px;border-bottom:1px solid var(--line);padding:10px 0}
+  .adjusted th,.adjusted td{border:0;text-align:left;padding:0}
+  .adjusted tbody th{grid-column:1/-1}
+  .adjusted td:before{content:attr(data-label);display:block;color:var(--muted);font-size:var(--small)}
 }
 @media print{
- @page{size:A4;margin:14mm}
- *{print-color-adjust:exact}body{font-size:10pt;line-height:1.5}
- main{max-width:none;margin:0;padding:0}section,.summary,footer,details{margin:14px 0 0}
- .heading,h1,h2,summary{break-after:avoid}th,td,thead th{padding:6px 9px}
- .results,figure,.insights,tr{break-inside:avoid}
- h1,h1 .effect{font-size:16pt}
- details::details-content{display:block;content-visibility:visible}
- details>summary{list-style:none;padding:8px 0}details>*{display:block}
+  @page{size:A4;margin:14mm}
+  :root{--title:15pt;--text:10pt;--small:9pt}
+  body{line-height:1.5}
+  main{max-width:none;margin:0;padding:0}
+  section,.summary,footer,details{margin:14px 0 0}
+  .heading,h1,h2,summary{break-after:avoid}
+  th,td{padding:6px 8px}
+  .results,figure,.step,tr{break-inside:avoid}
+  details::details-content{display:block;content-visibility:visible}
+  details>summary{list-style:none;padding:8px 0}
+  details>*{display:block}
 }
 </style>
 </head>
 <body>
 <main>
 <header>
-  <div><strong class="brand">abflow</strong>{{if .AA}}事前確認（A/A）報告書{{else}}A/B テスト報告書{{end}}</div>
-  {{if .Synthetic}}<div class="simulation">合成データによるシミュレーション</div>{{end}}
+  <div>abflow　{{if .AA}}事前確認（A/A）報告書{{else}}A/B テスト報告書{{end}}</div>
+  <div>{{if .Synthetic}}合成データ　{{end}}{{.Phase}}</div>
 </header>
 <div class="summary">
-  <div class="phase">{{.Phase}}</div>
-  <h1>{{if .Change}}<span class="subject">{{.Lead}}</span><span class="effect">変更版で <strong>{{.Change}}</strong></span>{{else}}{{.Title}}{{end}}</h1>
+  {{if .Change}}
+  <h1>{{.Lead}}</h1>
+  <p>変更版で<span class="change">{{.Change}}しました。</span></p>
+  {{else}}<h1>{{.Title}}</h1>{{end}}
   {{with .Explanation}}<p class="explanation">{{.}}</p>{{end}}
   {{with .Guardrail}}<p class="guard">{{.}}</p>{{end}}
 </div>
@@ -143,7 +152,7 @@ footer{margin-top:28px;border-top:1px solid var(--rule);padding-top:16px}
 </section>
 {{if .Groups}}
 <details>
-  <summary>検定の詳細と判定の経過</summary>
+  <summary>検定の詳細</summary>
   {{range .Pairs}}
     <div class="pair">
       <h3>{{.Contrast}}</h3>
@@ -167,7 +176,7 @@ footer{margin-top:28px;border-top:1px solid var(--rule);padding-top:16px}
 {{end}}
 <p class="notes"><strong>{{.Method}}</strong>　{{.Design}}</p>
 {{if .Groups}}</details>{{end}}
-{{if .Synthetic}}<footer>この報告書は動作確認用です。実際のお客様への効果は検証していません。</footer>{{end}}
+{{if .Synthetic}}<footer>この実験には合成データを使用しました。実際のお客様への効果は検証していません。</footer>{{end}}
 </main>
 </body>
 </html>

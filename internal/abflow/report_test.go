@@ -56,7 +56,7 @@ func TestHTMLReportUsesOnlySavedAggregates(t *testing.T) {
 		}
 	}
 	visible := html.UnescapeString(source)
-	for _, want := range []string{"合成データ", p.Goal, p.Population, p.Metric, "低いほど良い", "中間判定で早期終了", `<span class="subject">入力エラー率</span><span class="effect">変更版で <strong>20.00ポイント低下</strong></span>`,
+	for _, want := range []string{"合成データ", p.Goal, p.Population, p.Metric, "低いほど良い", "中間判定で早期終了", `<h1>入力エラー率</h1>`, `変更版で<span class="change">20.00ポイント低下しました。</span>`,
 		"<table", "対象者", "該当者", "割合", "200人", "60人", "20人", "30.00%", "10.00%", "-30.90 〜 -9.10",
 		"信頼区間", "両側 p 値", "判定基準", "0.00516579", "早期終了のため実施しません", "default-src 'none'"} {
 		if !strings.Contains(visible, want) {
