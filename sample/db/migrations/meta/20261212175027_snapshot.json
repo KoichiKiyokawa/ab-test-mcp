@@ -1,0 +1,160 @@
+{
+  "version": "6",
+  "dialect": "sqlite",
+  "id": "6a8ab4d4-4e0d-459e-9603-c5576520a956",
+  "prevId": "00000000-0000-0000-0000-000000000000",
+  "tables": {
+    "ab_test_assignments": {
+      "name": "ab_test_assignments",
+      "columns": {
+        "experiment_id": {
+          "name": "experiment_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "actual_group": {
+          "name": "actual_group",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "assigned_at": {
+          "name": "assigned_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "ab_test_assignments_experiment_id_ab_test_experiments_experiment_id_fk": {
+          "name": "ab_test_assignments_experiment_id_ab_test_experiments_experiment_id_fk",
+          "tableFrom": "ab_test_assignments",
+          "tableTo": "ab_test_experiments",
+          "columnsFrom": [
+            "experiment_id"
+          ],
+          "columnsTo": [
+            "experiment_id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "ab_test_assignments_experiment_id_user_id_pk": {
+          "columns": [
+            "experiment_id",
+            "user_id"
+          ],
+          "name": "ab_test_assignments_experiment_id_user_id_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "ab_test_experiments": {
+      "name": "ab_test_experiments",
+      "columns": {
+        "experiment_id": {
+          "name": "experiment_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "placement": {
+          "name": "placement",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "salt": {
+          "name": "salt",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "group_count": {
+          "name": "group_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "active": {
+          "name": "active",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
+        "starts_at": {
+          "name": "starts_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "ends_at": {
+          "name": "ends_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "ab_test_experiments_active_placement": {
+          "name": "ab_test_experiments_active_placement",
+          "columns": [
+            "placement"
+          ],
+          "isUnique": true,
+          "where": "\"ab_test_experiments\".\"active\" = 1"
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "ab_test_experiments_salt_hex": {
+          "name": "ab_test_experiments_salt_hex",
+          "value": "length(\"ab_test_experiments\".\"salt\") = 32 AND \"ab_test_experiments\".\"salt\" NOT GLOB '*[^0-9a-fA-F]*'"
+        },
+        "ab_test_experiments_group_count": {
+          "name": "ab_test_experiments_group_count",
+          "value": "\"ab_test_experiments\".\"group_count\" BETWEEN 2 AND 10000"
+        },
+        "ab_test_experiments_dates": {
+          "name": "ab_test_experiments_dates",
+          "value": "\"ab_test_experiments\".\"ends_at\" IS NULL OR \"ab_test_experiments\".\"ends_at\" > \"ab_test_experiments\".\"starts_at\""
+        }
+      }
+    }
+  },
+  "views": {},
+  "enums": {},
+  "_meta": {
+    "schemas": {},
+    "tables": {},
+    "columns": {}
+  },
+  "internal": {
+    "indexes": {}
+  }
+}

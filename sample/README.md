@@ -4,17 +4,47 @@
 
 ## 起動
 
-Node.js 22.12 以降と pnpm 12.24.0 を用意し、リポジトリのルートから実行してください。
+Node.js 24.22 以降の 24 系または Node.js 26.12 以降と、pnpm 12.24.0 を用意し、リポジトリのルートから実行してください。
 
 ```sh
 cd sample
 pnpm install --frozen-lockfile
+pnpm db:migrate
+pnpm db:demo
 pnpm dev
 ```
 
 開発サーバーが表示したURLを開きます。会員として試す場合は、ログイン画面の「デモ会員でログイン」を使えます。注文はデモで、カート、会員情報、注文履歴はブラウザに保存されます。配送先には架空の情報を入力してください。
 
-`pnpm build` で型チェックと本番ビルドを実行できます。
+Void は `src/` の Solid SPA と `routes/` の API を同じ Cloudflare Worker として配信します。ローカルでは `pnpm dev`、本番ビルドの確認には `pnpm build` と `pnpm preview` を使います。どちらも画面と API を同じポートで配信します。
+
+`pnpm db:migrate` はローカル D1 にテーブルを作ります。`pnpm db:demo` はトップページの実験設定がない場合にだけ、ランダムなソルトを持つデモ実験を作ります。
+
+## A/B 振り分け API
+
+トップページの商品ボタンは、`routes/api/assignment.ts` の `POST /api/assignment` が返す `group` に応じて文言を切り替えます。ログイン前後で同じ群を使うため、ブラウザに保存した訪問者 ID を `user_id` として送ります。API は TypeScript で実装し、リクエストを Valibot で検証します。
+
+```sh
+curl -s http://localhost:5173/api/assignment \
+  -H 'Content-Type: application/json' \
+  -d '{"user_id":"visitor-123"}'
+```
+
+レスポンスには `experiment_id` と、対照群 `0` または施策群 `1` を表す `group` が入ります。`user_id` が空、空白のみ、または文字列以外の場合は HTTP 400 が返ります。配信中の実験がなければ HTTP 404 を返し、画面では通常のボタンを表示します。
+
+### 実験設定と割り付けログ
+
+API は `void/db` で EC の運用 DB（D1）を参照します。
+
+- `ab_test_experiments` に実験 ID、ソルト、群数、配置先、配信状態、開始・終了時刻を保存します。トップページの商品ボタンの配置先は `home-cta` です。時刻は Unix エポックからのミリ秒で設定します。abflow で検定する実験は、計画と同じ ID・ソルト・群数で登録し、事前 A/A の通過後に配信を有効にしてください。
+- `ab_test_assignments` に、API が決めた群を実験 ID と訪問者 ID の組み合わせごとに1件保存します。再リクエストでも初回の群を返します。このログが記録するのは API の割り付けです。
+
+分析時は、D1 から割り付けログを取り出し、同じ訪問者 ID の売上や購入などと結合して、`user_id`、`actual_group`、指標を分析用 DuckDB に取り込みます。
+
+```sh
+pnpm exec void db execute --json \
+  "SELECT user_id, actual_group, assigned_at FROM ab_test_assignments WHERE experiment_id = 'home-cta-demo'"
+```
 
 ## E2Eテスト
 

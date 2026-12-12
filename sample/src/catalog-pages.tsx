@@ -1,17 +1,21 @@
 import { useLocation, useNavigate, useParams } from "@solidjs/router";
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Loading, Show } from "solid-js";
+import { getHomeGroup } from "./assignment";
 import { categories, categoryName, findProduct, products, type Product, yen } from "./catalog";
 import { useShop } from "./shop";
 import { Breadcrumbs, EmptyState, Icon, ProductCard, ProductPhoto } from "./ui";
 
 export function HomePage() {
+  const group = createMemo(getHomeGroup);
   return (
     <>
       <section class="hero page-shell">
         <div class="hero-content">
           <h1>毎日に、<br />手になじむ道具を。</h1>
           <p>台所、収納、文具。使うたびに愛着がわく、<br class="desktop-only" />暮らしの道具を集めました。</p>
-          <a class="button button-primary" href="/products">商品を見る <Icon name="arrow" /></a>
+          <Loading>
+            <a class="button button-primary" href="/products">{group() === 1 ? "暮らしの道具を探す" : "商品を見る"} <Icon name="arrow" /></a>
+          </Loading>
         </div>
       </section>
       <section class="page-shell home-section">
