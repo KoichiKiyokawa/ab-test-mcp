@@ -8,8 +8,8 @@
   },
   "scripts": {
     "dev": "vite",
-    "check": "tsc --noEmit",
-    "build": "tsc --noEmit && vite build",
+    "check": "void prepare && tsc --noEmit",
+    "build": "pnpm check && vite build",
     "preview": "vite preview",
     "db:migrate": "void db migrate",
     "db:demo": "void db execute --file db/demo.sql",

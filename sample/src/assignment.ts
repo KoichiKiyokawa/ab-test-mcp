@@ -1,3 +1,5 @@
+import { fetch } from "void/client";
+
 const visitorKey = "abflow-ec-visitor-id";
 let visitorID: string | undefined;
 
@@ -16,18 +18,14 @@ function getVisitorID() {
 
 export async function getHomeGroup(): Promise<0 | 1> {
   try {
-    const response = await fetch("/api/assignment", {
+    const assignment = await fetch("/api/assignment", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ user_id: getVisitorID() }),
-      signal: AbortSignal.timeout(3000),
+      body: { user_id: getVisitorID() },
+      timeout: 3000,
     });
-    if (response.ok) {
-      const body: unknown = await response.json();
-      if (body && typeof body === "object" && "group" in body && body.group === 1) return 1;
-    }
+    return assignment.group === 1 ? 1 : 0;
   } catch {
     // The storefront remains usable when the assignment API is unavailable.
+    return 0;
   }
-  return 0;
 }

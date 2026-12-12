@@ -3,13 +3,13 @@ import { and, db, eq, gt, isNull, lte, or } from "void/db";
 import { defineHandler } from "void/handler";
 import { abTestAssignments, abTestExperiments } from "../../db/schema";
 
-const assignmentInput = v.object({ user_id: v.pipe(v.string(), v.regex(/\P{White_Space}/u)) });
+const assignmentInput = v.object({
+  user_id: v.pipe(v.string(), v.regex(/\P{White_Space}/u, "user_id must be a non-blank string")),
+});
 const buckets = 10_000n;
 
-export const POST = defineHandler(async (c) => {
-  const input = v.safeParse(assignmentInput, await c.req.json().catch(() => undefined));
-  if (!input.success) return c.json({ error: "user_id must be a non-blank string" }, 400);
-  const { user_id: userId } = input.output;
+export const POST = defineHandler.withValidator({ body: assignmentInput })(async (c, { body }) => {
+  const { user_id: userId } = body;
   const now = Date.now();
   const experiment = await db.select().from(abTestExperiments).where(and(
     eq(abTestExperiments.placement, "home-cta"),
@@ -37,5 +37,5 @@ export const POST = defineHandler(async (c) => {
       eq(abTestAssignments.userId, userId),
     )).get();
   if (!assignment) return c.json({ error: "assignment unavailable" }, 503);
-  return c.json({ experiment_id: experimentId, group: assignment.group });
+  return { experiment_id: experimentId, group: assignment.group };
 });
