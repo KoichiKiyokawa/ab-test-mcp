@@ -81,7 +81,7 @@ test("空のカートと登録済みの配送先は対象外で、手入力に�
   await expect(page.getByRole("heading", { name: "カートに商品が入っていません" })).toBeVisible();
   await page.goto("/login");
   await page.getByRole("button", { name: "デモ会員でログイン" }).click();
-  await expect(page.getByRole("heading", { name: "注文履歴" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "注文履歴", level: 1, exact: true })).toBeVisible();
   await openCheckout(page);
   const saved = page.getByRole("checkbox", { name: "登録済みの配送先を使う" });
   const postal = page.getByRole("textbox", { name: "郵便番号" });
