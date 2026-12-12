@@ -2,8 +2,10 @@ package mcp
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -189,7 +191,7 @@ func (r *registration) selectDatabase(s abflow.Store, name string) (obj, error) 
 	}
 	path, err := filepath.Abs(strings.TrimSpace(name))
 	if err != nil {
-		return nil, err
+		return r.databasePathForm("ファイルの場所を特定できませんでした。DuckDB ファイルの絶対パスを入力してください。"), nil
 	}
 	r.draft.Database = path
 	return r.tableForm(s)
@@ -199,7 +201,13 @@ func (r *registration) tableForm(s abflow.Store) (obj, error) {
 	var err error
 	r.historical, r.observed, err = s.SnapshotTables(r.draft.Database)
 	if err != nil {
-		return r.databasePathForm("指定されたファイルを読み取れませんでした。DuckDB ファイルのパスを確認してください。\n" + r.draft.Database), nil
+		if errors.Is(err, exec.ErrNotFound) {
+			return nil, errors.New("DuckDB CLI（duckdb）が見つかりません。ファイルのパスを再入力する必要はありません。MCP サーバーの実行環境で duckdb のインストールと PATH の設定を確認してから、登録をやり直してください。")
+		}
+		if e, ok := errors.AsType[*os.PathError](err); ok && e.Path == r.draft.Database && errors.Is(e, os.ErrNotExist) {
+			return r.databasePathForm("指定されたファイルが見つかりません。保存先とファイル名を確認し、DuckDB ファイルのパスを入力してください。\n" + r.draft.Database), nil
+		}
+		return r.databasePathForm("テーブル情報を読み取れませんでした。ファイルが DuckDB 形式か、MCP サーバーに読み取り権限があるかを確認し、ファイルを指定し直してください。\n" + r.draft.Database), nil
 	}
 	if len(r.historical) == 0 || len(r.observed) == 0 {
 		return r.databasePathForm("事前データと実験データのテーブルがそろった DuckDB ファイルを指定してください。\n" + r.draft.Database), nil

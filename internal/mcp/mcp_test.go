@@ -271,6 +271,81 @@ CREATE TABLE observed (duration_days INTEGER, cutoff_at TIMESTAMPTZ, user_id VAR
 	return db
 }
 
+func TestMCPDatabaseRecovery(t *testing.T) {
+	s := abflow.Store{Dir: t.TempDir(), Now: func() time.Time {
+		return time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	}}
+	path := filepath.Join(t.TempDir(), "sample.duckdb")
+	send, recv, cleanup := startServer(t, s)
+	defer cleanup()
+	send(obj{"id": 1, "method": "initialize", "params": obj{"capabilities": obj{"elicitation": obj{}}}})
+	recv()
+	send(obj{"method": "notifications/initialized"})
+	send(obj{"id": 2, "method": "tools/call", "params": obj{"name": "ab_register", "arguments": obj{
+		"goal": "購入率を上げる", "database": path,
+	}}})
+	form := recv()
+	answer := func(content obj, field string, hints ...string) {
+		t.Helper()
+		send(obj{"id": form["id"], "result": obj{"action": "accept", "content": content}})
+		form = recv()
+		if form["method"] != "elicitation/create" {
+			t.Fatal(form)
+		}
+		params := form["params"].(obj)
+		if params["requestedSchema"].(obj)["properties"].(obj)[field] == nil {
+			t.Fatalf("missing %s field: %v", field, params)
+		}
+		msg := params["message"].(string)
+		for _, hint := range hints {
+			if !strings.Contains(msg, hint) {
+				t.Errorf("missing %q in %q", hint, msg)
+			}
+		}
+		for _, raw := range []string{"no such file", "DuckDB query failed", "not a valid", "SELECT"} {
+			if strings.Contains(msg, raw) {
+				t.Errorf("raw error in %q", msg)
+			}
+		}
+	}
+	answer(obj{"metric": "購入率"}, "database", path, "見つかりません", "ファイル名")
+	db := testMetricDatabase(t)
+	if err := os.WriteFile(path, []byte("plain text"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	answer(obj{"database": path}, "database", path, "DuckDB 形式", "読み取り権限")
+	answer(obj{"database": db}, "duration")
+}
+
+func TestDatabaseUnknownError(t *testing.T) {
+	s := abflow.Store{Query: func(_, sql string) ([]byte, error) {
+		return nil, fmt.Errorf("%s: %w", sql, &os.PathError{Op: "open", Path: "private-file", Err: os.ErrNotExist})
+	}}
+	var r registration
+	form, err := r.selectDatabase(s, "sample.duckdb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := form["message"].(string)
+	if strings.Contains(msg, "見つかりません") || strings.Contains(msg, "SELECT") || strings.Contains(msg, "private-file") {
+		t.Fatalf("misleading or unsafe guidance: %s", msg)
+	}
+}
+
+func TestDatabaseMissingCLI(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	path := filepath.Join(t.TempDir(), "sample.duckdb")
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var r registration
+	form, err := r.selectDatabase(abflow.Store{}, path)
+	if form != nil || err == nil || !strings.Contains(err.Error(), "DuckDB CLI") ||
+		!strings.Contains(err.Error(), "PATH") || strings.Contains(err.Error(), "exec:") {
+		t.Fatalf("expected CLI setup guidance without a path prompt, got %v, %v", form, err)
+	}
+}
+
 func TestMCPInvalidBinaryHistoryGuidance(t *testing.T) {
 	for _, value := range []string{"2.5", "NULL", "'private-value'"} {
 		t.Run(value, func(t *testing.T) {
