@@ -4,7 +4,7 @@
 
 ## 起動
 
-Node.js 22.12 以降と pnpm 12.24.0 を用意し、リポジトリのルートから実行してください。
+Node.js 24.22 以降の 24 系または Node.js 26.12 以降と、pnpm 12.24.0 を用意し、リポジトリのルートから実行してください。
 
 ```sh
 cd sample
@@ -14,7 +14,21 @@ pnpm dev
 
 開発サーバーが表示したURLを開きます。会員として試す場合は、ログイン画面の「デモ会員でログイン」を使えます。注文はデモで、カート、会員情報、注文履歴はブラウザに保存されます。配送先には架空の情報を入力してください。
 
-`pnpm build` で型チェックと本番ビルドを実行できます。
+Void は `src/` の Solid SPA と `routes/` の API を同じアプリとして配信します。`pnpm build` で型チェックと本番ビルドを実行できます。ビルド後に `pnpm start` を実行すると、サイトと API を `http://localhost:3000` で使えます。`pnpm dev` と `pnpm preview` でも同じポートから両方にアクセスできます。
+
+## A/B 振り分け API
+
+トップページの商品ボタンは、`routes/api/assignment.ts` の `POST /api/assignment` が返す `group` に応じて文言を切り替えます。ログイン前後で同じ群を使うため、ブラウザに保存した訪問者 ID を `user_id` として送ります。API は TypeScript で実装し、リクエストを Valibot で検証します。
+
+```sh
+curl -s http://127.0.0.1:3000/api/assignment \
+  -H 'Content-Type: application/json' \
+  -d '{"user_id":"visitor-123"}'
+```
+
+レスポンスには `experiment_id` と、対照群 `0` または施策群 `1` を表す `group` が入ります。`user_id` が空、空白のみ、または文字列以外の場合は HTTP 400 が返ります。
+
+abflow に登録した2群の実験と同じ割り付けを使うには、起動時に `ABFLOW_EXPERIMENT_ID` と `ABFLOW_EXPERIMENT_SALT` を登録済みの計画と同じ値に設定してください。デモでは固定の ID とソルトで動作します。
 
 ## E2Eテスト
 
