@@ -2,6 +2,8 @@ package abflow
 
 import (
 	"html"
+	"math"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -55,7 +57,7 @@ func TestReportComparisonInIsolation(t *testing.T) {
 
 	p.Metric, p.Direction, r.SalesGuardrail = "入力エラー率（エラーを経験した人の割合）", DirectionLower, nil
 	r.BestGroup = new(GroupID(1))
-	check(StatusComplete, []string{"入力エラー率はB（変更版）のほうが有意に低い", "-20.00"}, []string{"売上", "保留"})
+	check(StatusComplete, []string{"-30.90 〜 -9.10"}, []string{"売上", "保留", "優位"})
 
 	p.Metric, p.Direction, p.SalesGuardrail = revisit, DirectionHigher, guard
 	r.Stage, r.Alpha, r.BestGroup = AnalysisLook2, p.Sequential.FinalAlpha, nil
@@ -66,4 +68,66 @@ func TestReportComparisonInIsolation(t *testing.T) {
 	p.Metric, p.SalesGuardrail = "購入率", nil
 	r.Stage, r.Alpha, r.Outcome = AnalysisLook1, p.Sequential.InterimAlpha, OutcomeContinue
 	check(StatusLook1Done, []string{"購入率に有意差を確認できません", "中間判定", "本分析まで実験を続けます"}, []string{"売上", "のほうが"})
+}
+
+func TestReportHeadlineAndObservedCounts(t *testing.T) {
+	p := Plan{Metric: "郵便番号の入力エラー率（期間中に1回以上エラーを経験した人の割合）", MetricType: MetricBinary,
+		Direction: DirectionLower, Groups: 2, ComparisonMode: CompareControl, Sequential: newSequentialDesign(1)}
+	a, b := 53.0/293, 20.0/307
+	r := Report{Stage: AnalysisLook1, Outcome: OutcomeComplete, Alpha: p.Sequential.InterimAlpha, BestGroup: new(GroupID(1)),
+		Counts: []int{293, 307}, Means: []float64{a, b},
+		Comparisons: []Comparison{{A: 0, B: 1, Difference: b - a, Lower: -.1904, Upper: -.0411, P: .000016221, Significant: true}}}
+	build := func() reportPage {
+		t.Helper()
+		v, err := buildReport(State{Plan: p, Status: StatusComplete, Reports: []Report{r}}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	v := build()
+	if v.Title != "郵便番号の入力エラー率　変更版で11.57ポイント低下" || v.Groups[0].Events != "53人" || v.Groups[1].Events != "20人" ||
+		v.Groups[0].Observed != "18.09%" || v.Groups[1].Observed != "6.51%" {
+		t.Fatalf("unexpected headline or observations: %+v", v)
+	}
+	r.Stage, r.Alpha, r.BestGroup = AnalysisLook2, p.Sequential.FinalAlpha, new(GroupID(0))
+	r.Means, r.Counts = []float64{b, a}, []int{307, 293}
+	r.Comparisons[0].Difference, r.Comparisons[0].Lower, r.Comparisons[0].Upper = a-b, .0411, .1904
+	v = build()
+	if v.Title != "郵便番号の入力エラー率　変更版で11.57ポイント上昇" || !strings.Contains(v.Pairs[0].Finding, "A（現行版）のほうが有意に低い") || v.Early {
+		t.Fatalf("cannot distinguish improvement from change: %+v", v)
+	}
+	p.Metric, p.MetricType, p.Direction = "注文額", MetricMean, DirectionHigher
+	r.Means, r.BestGroup = []float64{220, 210}, new(GroupID(1))
+	r.CUPED = &CUPEDReport{AdjustedMeans: []float64{208, 221}, VarianceReduction: .2}
+	r.Comparisons = []Comparison{{A: 0, B: 1, Difference: 13, Lower: 9, Upper: 17, P: .00002, Significant: true}}
+	v = build()
+	if v.Title != "調整後の注文額　変更版で13.00増加" || !strings.Contains(v.Pairs[0].Finding, "調整後の注文額") ||
+		v.Groups[1].Observed != "210" || v.Groups[1].Adjusted != "221" {
+		t.Fatalf("mixed observed and adjusted results: %+v", v)
+	}
+}
+
+func TestReportMultipleGroupsAndPrecision(t *testing.T) {
+	p := Plan{Metric: "購入率", MetricType: MetricBinary, Direction: DirectionHigher, Groups: 3,
+		ComparisonMode: CompareControl, Sequential: newSequentialDesign(2)}
+	alpha := p.Sequential.FinalAlpha
+	r := Report{Stage: AnalysisLook2, Outcome: OutcomeComplete, Alpha: alpha, Means: []float64{.10, .12, .14},
+		Comparisons: []Comparison{
+			{A: 0, B: 1, Difference: .02, P: math.Nextafter(alpha, 1), Lower: -1e-15, Upper: .04},
+			{A: 0, B: 2, Difference: .04, P: .00003, Significant: true, Lower: .02, Upper: .06},
+		}}
+	v, err := buildReport(State{Plan: p, Status: StatusComplete, Reports: []Report{r}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Pairs) != 2 || !strings.Contains(v.Title, "確定していません") || v.Groups[0].N != "記録なし" ||
+		v.Groups[0].Events != "記録なし" || !strings.Contains(v.Pairs[1].Finding, "C（変更版）") {
+		t.Fatalf("unexpected multi-group result: %+v", v)
+	}
+	gotP, errP := strconv.ParseFloat(v.Pairs[0].P, 64)
+	gotAlpha, errAlpha := strconv.ParseFloat(v.Pairs[0].Alpha, 64)
+	if errP != nil || errAlpha != nil || gotP <= gotAlpha {
+		t.Fatalf("rounding obscured the decision: %+v", v.Pairs[0])
+	}
 }

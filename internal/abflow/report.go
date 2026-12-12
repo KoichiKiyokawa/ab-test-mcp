@@ -65,8 +65,8 @@ type reportPage struct {
 	Goal, Population, Metric, Direction, Method, Design string
 	Phase, Title, Explanation, Guardrail                string
 	Start, Cutoff, End, Schedule                        string
-	Alpha, Confidence, Adjustment                       string
-	PairNote                                            string
+	Confidence, Adjustment                              string
+	Lead, Change, PairNote                              string
 	Synthetic, Binary, Adjusted, Early                  bool
 	Groups                                              []groupRow
 	Pairs                                               []pairRow
@@ -74,11 +74,8 @@ type reportPage struct {
 	AA                                                  *aaDiagnostic
 	HistoricalGroups                                    []groupRow
 }
-type groupRow struct {
-	Label, N, Observed, Adjusted string
-	Width                        float64
-}
-type pairRow struct{ Contrast, Difference, Interval, P, Finding string }
+type groupRow struct{ Label, N, Events, Observed, Adjusted string }
+type pairRow struct{ Contrast, Difference, Interval, P, Alpha, Finding string }
 type reportStep struct{ Stage, Time, Result string }
 
 func groupName(g GroupID) string {
@@ -125,22 +122,18 @@ func (v *reportPage) describe(st State, r Report) {
 		switch {
 		case p.SalesGuardrail != nil || r.SalesGuardrail != nil:
 			v.Title = "売上を確認するまで採用判断を保留します"
-			v.Explanation = "主指標の検定は完了しました。採用の判断には、対象者1人あたりの売上の比較も必要です。"
+			v.Explanation = strings.TrimSuffix(v.PairNote, "採用判断は保留です。")
+		case p.Groups == 2 && !r.Comparisons[0].Significant:
+			v.Title = v.comparisonLabel() + "に有意差を確認できませんでした"
+			v.Explanation = "どちらの案が優れているかは判断できません。両案が同等とは限りません。"
 		case r.BestGroup != nil && r.BestGroup.Valid(p.Groups):
-			v.Title = groupName(*r.BestGroup) + "が優位です"
-			v.Explanation = "主指標が他のすべてのグループより有意に優れていました。"
+			winner := groupName(*r.BestGroup) + "が優位です"
 			if p.Groups == 2 {
-				v.Explanation = "主指標の差が、事前に決めた判定基準を満たしました。"
-				if v.Binary && r.CUPED == nil && len(r.Comparisons) == 1 {
-					diff := r.Comparisons[0].Difference
-					change := "多く"
-					if diff < 0 {
-						change = "少なく"
-					}
-					if math.Abs(diff) >= .001 {
-						v.Explanation = fmt.Sprintf("条件に該当した人は、変更版では現行版より100人あたり約%.1f人%sなりました。", math.Abs(diff)*100, change) + v.Explanation
-					}
-				}
+				v.describeChange(r.Comparisons[0])
+
+			} else {
+				v.Title = winner
+				v.Explanation = "主指標が他のすべてのグループより有意に優れていました。"
 			}
 		case p.Groups > 2 && p.ComparisonMode == CompareControl:
 			v.Title = "全体の勝者は確定していません"
@@ -149,13 +142,26 @@ func (v *reportPage) describe(st State, r Report) {
 			v.Title = "勝者は確定していません"
 			v.Explanation = "他のすべてのグループに有意に勝る案はありませんでした。各案が同等とは限りません。"
 			if p.Groups == 2 {
-				v.Explanation = "主指標に有意差を確認できませんでした。両案が同等とは限りません。"
+				v.Explanation = "主指標には有意差がありましたが、どちらの案が優位かは記録されていません。"
 			}
 		}
-		if v.Early {
-			v.Explanation += " 結果は中間時点までのもので、本分析は行いません。"
-		}
 	}
+}
+
+func (v *reportPage) describeChange(c Comparison) {
+	// The sign always describes B minus A, even for metrics where lower is better.
+	change := "増加"
+	switch {
+	case v.Binary && c.Difference < 0:
+		change = "ポイント低下"
+	case v.Binary:
+		change = "ポイント上昇"
+	case c.Difference < 0:
+		change = "減少"
+	}
+	v.Lead = v.comparisonLabel()
+	v.Change = strings.TrimPrefix(v.delta(math.Abs(c.Difference)), "+") + change
+	v.Title = v.Lead + "　変更版で" + v.Change
 }
 
 func reportPValue(p float64) string {
@@ -163,9 +169,9 @@ func reportPValue(p float64) string {
 		return "丸めにより0"
 	}
 	if p < .0001 && p >= 1e-9 {
-		return strconv.FormatFloat(p, 'f', 4-int(math.Floor(math.Log10(p))), 64)
+		return strconv.FormatFloat(p, 'f', 5-int(math.Floor(math.Log10(p))), 64)
 	}
-	return fmt.Sprintf("%.5g", p)
+	return fmt.Sprintf("%.6g", p)
 }
 
 func comparisonMetric(metric string) string {
@@ -184,17 +190,40 @@ func comparisonMetric(metric string) string {
 	return cmp.Or(name, metric)
 }
 
+func (v *reportPage) comparisonLabel() string {
+	name := comparisonMetric(v.Metric)
+	if v.Adjusted {
+		return "調整後の" + name
+	}
+	return name
+}
+
+func (v *reportPage) delta(x float64) string {
+	if x == 0 {
+		return "0"
+	}
+	if v.Binary {
+		x *= 100
+	}
+	if math.Abs(x) < .01 || math.Abs(x) >= 1e6 {
+		return fmt.Sprintf("%+.6g", x)
+	}
+	return fmt.Sprintf("%+.2f", x)
+}
+
 func (v *reportPage) addResults(p Plan, r Report) error {
 	if len(r.Means) != p.Groups || len(r.Comparisons) != p.Pairs() || (r.CUPED != nil && len(r.CUPED.AdjustedMeans) != p.Groups) {
 		return fmt.Errorf("保存されたグループ数と比較結果が計画に一致しません")
 	}
 	v.Adjusted = r.CUPED != nil
 	if v.Adjusted {
-		v.Adjustment = fmt.Sprintf("実験前の指標を使ってばらつきを調整しました（CUPED）。比較には調整後の値を使い、分散は約%.2f%%減りました。", r.CUPED.VarianceReduction*100)
+		v.Adjustment = fmt.Sprintf("実験前の指標を使ってばらつきを調整し、調整後の値で比較しました（CUPED）。分散の低減率は%.2f%%です。", r.CUPED.VarianceReduction*100)
 	}
 	if r.Alpha > 0 && r.Alpha < 1 {
-		v.Alpha = fmt.Sprintf("%.6g", r.Alpha)
 		v.Confidence = fmt.Sprintf("%.6g%%", 100*(1-r.Alpha))
+		if v.Confidence == "100%" {
+			v.Confidence = strconv.FormatFloat(100*(1-r.Alpha), 'f', -1, 64) + "%"
+		}
 	}
 	display := func(x float64) string {
 		if v.Binary {
@@ -203,44 +232,29 @@ func (v *reportPage) addResults(p Plan, r Report) error {
 		return fmt.Sprintf("%.6g", x)
 	}
 	for i, m := range r.Means {
-		row := groupRow{Label: groupName(GroupID(i)), Observed: display(m)}
+		row := groupRow{Label: groupName(GroupID(i)), Observed: display(m), N: "記録なし", Events: "記録なし"}
 		if i < len(r.Counts) && r.Counts[i] > 0 {
 			n := r.Counts[i]
 			row.N = fmt.Sprintf("%d人", n)
 			if v.Binary {
 				events := m * float64(n)
 				if m >= 0 && m <= 1 && math.Abs(math.Round(events)-events) < 1e-6 {
-					row.N = fmt.Sprintf("%d人中%d人が該当", n, int(math.Round(events)))
+					row.Events = fmt.Sprintf("%d人", int(math.Round(events)))
 				}
 			}
-		}
-		if v.Binary {
-			row.Width = math.Min(100, math.Max(0, m*100))
 		}
 		if v.Adjusted {
 			row.Adjusted = display(r.CUPED.AdjustedMeans[i])
 		}
 		v.Groups = append(v.Groups, row)
 	}
-	delta := func(x float64) string {
-		if x == 0 {
-			return "0"
-		}
-		if v.Binary {
-			x *= 100
-		}
-		if math.Abs(x) < .01 || math.Abs(x) >= 1e6 {
-			return fmt.Sprintf("%+.4g", x)
-		}
-		return fmt.Sprintf("%+.2f", x)
-	}
-	metric := comparisonMetric(p.Metric)
+	metric := v.comparisonLabel()
 	for _, c := range r.Comparisons {
 		if !c.A.Valid(p.Groups) || !c.B.Valid(p.Groups) || c.A >= c.B {
 			return fmt.Errorf("保存された比較対象が不正です")
 		}
 		a, b := v.Groups[c.A].Label, v.Groups[c.B].Label
-		row := pairRow{Contrast: b + " − " + a, Difference: delta(c.Difference), P: reportPValue(c.P), Finding: metric + "に有意差を確認できませんでした。"}
+		row := pairRow{Contrast: b + " − " + a, Difference: v.delta(c.Difference), P: reportPValue(c.P), Finding: metric + "に有意差を確認できませんでした。"}
 		if c.Significant {
 			group, direction := a, "高い"
 			if p.Direction.IsBetter(c.Difference) {
@@ -251,8 +265,16 @@ func (v *reportPage) addResults(p Plan, r Report) error {
 			}
 			row.Finding = metric + "は" + group + "のほうが有意に" + direction + "です。"
 		}
-		if r.Alpha > 0 {
-			row.Interval = delta(c.Lower) + " 〜 " + delta(c.Upper)
+		if v.Confidence != "" {
+			row.Interval = v.delta(c.Lower) + " 〜 " + v.delta(c.Upper)
+			row.Alpha = reportPValue(r.Alpha)
+			// Keep a close call distinguishable from an exact tie.
+			if row.P == row.Alpha && c.P != r.Alpha {
+				row.P = strconv.FormatFloat(c.P, 'g', -1, 64)
+				row.Alpha = strconv.FormatFloat(r.Alpha, 'g', -1, 64)
+			}
+		} else if c.P == 0 {
+			row.P = "記録なし"
 		}
 		v.Pairs = append(v.Pairs, row)
 	}
@@ -269,19 +291,32 @@ func buildReport(st State, synthetic bool) (reportPage, error) {
 	}
 	if p.Sequential != nil {
 		v.Method = "O’Brien–Fleming 型群逐次検定"
-		v.Design = fmt.Sprintf("各比較の両側 p 値の上限は、中間で約%.6g、本分析で約%.6gです。計画情報量を中間で半分とし、独立増分を仮定しています。", p.Sequential.InterimAlpha, p.Sequential.FinalAlpha)
+		switch st.Status {
+		case StatusLook1Done:
+			v.Design = fmt.Sprintf("本分析での両側 p 値の上限は各比較で約%.6gです。", p.Sequential.FinalAlpha)
+		case StatusComplete:
+			if len(st.Reports) > 0 && st.Reports[len(st.Reports)-1].Stage == AnalysisLook2 {
+				v.Design = fmt.Sprintf("中間判定での両側 p 値の上限は各比較で約%.6gでした。", p.Sequential.InterimAlpha)
+			}
+		default:
+			v.Design = fmt.Sprintf("各比較の両側 p 値の上限は、中間で約%.6g、本分析で約%.6gです。", p.Sequential.InterimAlpha, p.Sequential.FinalAlpha)
+		}
+		v.Design += "中間時点の情報量を全体の半分と見込み、独立増分を仮定しています。"
 	} else {
 		v.Method = "旧計画の2回判定"
-		v.Design = fmt.Sprintf("各比較の両側 p 値の上限は各回約%.6gです。中間では早期終了せず、本分析で判定する計画です。", .025/float64(p.Pairs()))
+		if st.Status != StatusLook1Done && st.Status != StatusComplete {
+			v.Design = fmt.Sprintf("各比較の両側 p 値の上限は各回約%.6gです。", .025/float64(p.Pairs()))
+		}
+		v.Design += "中間では早期終了せず、本分析で判定する計画です。"
 	}
 	if p.Groups > 2 {
 		v.Design += fmt.Sprintf(" 計画した%d通りの比較による多重性を補正しています。", p.Pairs())
 	}
-	if p.SalesGuardrail != nil {
+	if p.SalesGuardrail != nil && st.Status != StatusComplete {
 		v.Guardrail = fmt.Sprintf("現行版と比べた対象者1人あたりの売上の減少率が%g%%以内か、採用前に別途確認してください。", p.SalesGuardrail.MaxDeclinePercent)
 	}
 	var last Report
-	for _, r := range st.Reports {
+	for i, r := range st.Reports {
 		last = r
 		step := reportStep{Time: DisplayTime(r.Cutoff)}
 		switch r.Stage {
@@ -310,15 +345,14 @@ func buildReport(st State, synthetic bool) (reportPage, error) {
 				step.Result = "早期終了"
 			}
 		}
-		if len(r.Comparisons) == 1 && (r.Outcome == OutcomeContinue || r.Outcome == OutcomeComplete) {
+		if i < len(st.Reports)-1 && len(r.Comparisons) == 1 && (r.Outcome == OutcomeContinue || r.Outcome == OutcomeComplete) {
 			step.Result += "（p 値 " + reportPValue(r.Comparisons[0].P) + "）"
 		}
 		v.Steps = append(v.Steps, step)
 	}
-	v.describe(st, last)
 	if st.Status == StatusComplete || st.Status == StatusLook1Done {
 		if st.Status == StatusLook1Done {
-			v.PairNote = "中間判定の結果です。本分析まで実験を続けます。"
+			v.PairNote = "中間判定の結果です。採用判断は保留し、本分析まで実験を続けます。"
 		} else if g := cmp.Or(p.SalesGuardrail, last.SalesGuardrail); g != nil {
 			v.PairNote = fmt.Sprintf("対象者1人あたりの売上の減少率が現行版比で%g%%以内かは未確認です。採用判断は保留です。", g.MaxDeclinePercent)
 		}
@@ -329,5 +363,6 @@ func buildReport(st State, synthetic bool) (reportPage, error) {
 			return reportPage{}, err
 		}
 	}
+	v.describe(st, last)
 	return v, nil
 }

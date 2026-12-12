@@ -25,7 +25,7 @@ func TestAAFailureGuidanceAndLegacyExport(t *testing.T) {
 		{
 			name: "historical metric", legacy: "historical A/A detected a difference; no reseeding",
 			counts: [2]int{285, 315}, events: [2]int{36, 60},
-			guidance: []string{"有意差", "0.030918", "0.05 以下", "割付比率の異常は検出されませんでした", "0.22067", "集計期間", "値が 0 の人"},
+			guidance: []string{"有意差", "0.0309179", "0.05 以下", "割付比率の異常は検出されませんでした", "0.22067", "集計期間", "値が 0 の人"},
 			html:     []string{"285人", "315人", "12.63%", "19.05%"},
 		},
 		{
