@@ -41,15 +41,18 @@ MCP Elicitation（フォーム入力）に対応したクライアント（Codex
 
 ## DuckDB テーブル仕様
 
-ユーザー単位に集計した2テーブルをローカルの DuckDB ファイルに用意します（最小サンプル: `duckdb demo.duckdb < examples/init.sql`）。
+事前データと実験データをユーザー単位に集計し、ローカルの DuckDB ファイルに用意します。両方のテーブルで、主指標に合わせて `metric` 列の値をそろえてください。
+
+- **平均値**を比べる場合、たとえば売上なら各ユーザーの購入金額の合計を記録します。未購入者は `0` です。[`examples/init.sql`](examples/init.sql) は平均値用の最小サンプルです。新しいファイルを作るには `duckdb mean-demo.duckdb < examples/init.sql` を実行してください。
+- **割合**を比べる場合、たとえば購入率なら期間中に1回以上購入した人を `1`、それ以外の人を `0` とします。下記のスクリプトで購入率を試す場合は、登録画面で事前データに `historical_cvr`、実験データに `observed_cvr` を選んでください。
 
 DB の場所が分かっていれば、依頼にパスを添えてください。サーバーの作業ディレクトリに候補が1つなら、そのファイルを使います。`ABFLOW_DATABASE` 環境変数でファイルの絶対パスを指定することもできます。サーバーは7日・14日・21日分がそろった最新の事前データを選び、登録前に利用するテーブルと集計時刻を表示します。
 
-現実的な大量シードデータ（デフォルト 20万ユーザー・ゼロ過剰の右裾が重い売上分布・CUPED 相関・CVR テーブル付き）を作る場合は [`scripts/seed.sh`](scripts/seed.sh) を利用できます。
+[`scripts/seed.sh`](scripts/seed.sh) は売上と購入率の合成データを別々のテーブルに作成します。出力先には新しいファイル名を指定してください。
 
 ```sh
-# 1. 過去データ (historical / historical_cvr) と空の observed テーブルを生成
-./scripts/seed.sh --out demo.duckdb --users 200000 --force
+# 1. 事前データ (historical / historical_cvr) と空の実験データ (observed / observed_cvr) を生成
+./scripts/seed.sh --out demo.duckdb --users 200000
 
 # 2. ab_register 後に state JSON から look1 / look2 の観測データを投入
 ./scripts/seed.sh observed --state "$HOME/Library/Application Support/abflow/<id>.json" --effects "0,0.03"

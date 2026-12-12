@@ -271,6 +271,48 @@ CREATE TABLE observed (duration_days INTEGER, cutoff_at TIMESTAMPTZ, user_id VAR
 	return db
 }
 
+func TestMCPInvalidBinaryHistoryGuidance(t *testing.T) {
+	for _, value := range []string{"2.5", "NULL", "'private-value'"} {
+		t.Run(value, func(t *testing.T) {
+			db := testMetricDatabase(t)
+			cmd := exec.Command("duckdb", "-batch", "-bail", db, "-c", `
+				ALTER TABLE hist ALTER metric TYPE VARCHAR;
+				UPDATE hist SET user_id = 'private-id', metric = `+value+`
+				WHERE duration_days = 14 AND user_id = '0';`)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("fixture: %v: %s", err, out)
+			}
+			s := abflow.Store{Dir: t.TempDir(), Now: func() time.Time {
+				return time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+			}}
+			send, recv, cleanup := startServer(t, s)
+			defer cleanup()
+			send(obj{"id": 1, "method": "initialize", "params": obj{"capabilities": obj{"elicitation": obj{}}}})
+			recv()
+			send(obj{"method": "notifications/initialized"})
+			send(obj{"id": 2, "method": "tools/call", "params": obj{"name": "ab_register", "arguments": obj{
+				"goal": "購入率を上げる", "database": db,
+			}}})
+			form := recv()
+			send(obj{"id": form["id"], "result": obj{"action": "accept", "content": obj{"metric": "購入率"}}})
+			reply := recv()
+			result, ok := reply["result"].(obj)
+			if !ok || result["isError"] != true {
+				t.Fatalf("invalid metric accepted: %v", reply)
+			}
+			msg := result["content"].([]any)[0].(obj)["text"].(string)
+			for _, want := range []string{"main.hist", "14日分", "metric", "条件を満たした", " 1", " 0"} {
+				if !strings.Contains(msg, want) {
+					t.Errorf("missing %q in %q", want, msg)
+				}
+			}
+			if strings.Contains(msg, "private-") || strings.Contains(msg, "2.5") {
+				t.Fatalf("error contains a data value: %s", msg)
+			}
+		})
+	}
+}
+
 func TestMCPRetentionRegistration(t *testing.T) {
 	db := testMetricDatabase(t)
 	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)

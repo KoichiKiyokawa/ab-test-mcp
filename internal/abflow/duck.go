@@ -135,7 +135,12 @@ func SnapshotSQL(p Plan, stage SnapshotStage, days int) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	fields := "CAST(user_id AS VARCHAR) AS user_id, CAST(metric AS DOUBLE) AS metric"
+	metric := "CAST(metric AS DOUBLE)"
+	if stage.IsHistorical() && p.MetricType == MetricBinary {
+		// Validate failed conversions as NULL without echoing the value in a DuckDB error.
+		metric = "TRY_CAST(metric AS DOUBLE)"
+	}
+	fields := "CAST(user_id AS VARCHAR) AS user_id, " + metric + " AS metric"
 	if p.UseCUPED {
 		fields += ", CAST(pre_metric AS DOUBLE) AS pre_metric"
 	}
@@ -191,7 +196,10 @@ func historicalMoments(b []byte, metricType MetricType, useCUPED bool) (stats.Bi
 		}
 		seen[uid] = true
 		y, err := strconv.ParseFloat(v[1], 64)
-		if err != nil || !stats.Finite(y) || (metricType == MetricBinary && y != 0 && y != 1) {
+		if metricType == MetricBinary && (err != nil || (y != 0 && y != 1)) {
+			return m, fmt.Errorf("割合を測るには、metric 列に 0 または 1 が必要です。条件を満たしたユーザーには 1、それ以外のユーザーには 0 を記録してください。")
+		}
+		if err != nil || !stats.Finite(y) {
 			return m, fmt.Errorf("invalid historical metric")
 		}
 		var x float64
@@ -232,7 +240,7 @@ func (s Store) Candidates(d Draft) ([]Candidate, error) {
 		}
 		m, err := historicalMoments(b, p.MetricType, p.UseCUPED)
 		if err != nil {
-			return nil, fmt.Errorf("day %d: %w", days, err)
+			return nil, fmt.Errorf("事前データ「%s」（%d日分）\n%w", p.HistoricalTable, days, err)
 		}
 		// Conservative worst pair: two smallest bucket allocations.
 		w1, w2 := 1.0, 1.0
