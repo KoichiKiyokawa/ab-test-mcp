@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"testing/cryptotest"
 	"time"
 )
 
 func TestRegisterBinaryEventMinimum(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 51)
 	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		metric         MetricType

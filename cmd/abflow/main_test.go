@@ -36,8 +36,9 @@ func seedExperiment(t *testing.T, dir string) abflow.State {
 		Candidates:      make([]abflow.Candidate, 3),
 		HistoricalSHA:   "abc",
 	}
-	st, err := store.Register(p)
-	if err != nil {
+	p.Salt = "00000000000000000000000000000000"
+	st := abflow.State{Version: 1, Plan: p, PlanSHA: abflow.PlanHash(p), Status: abflow.StatusRegistered}
+	if err := store.Save(st); err != nil {
 		t.Fatal(err)
 	}
 	return st

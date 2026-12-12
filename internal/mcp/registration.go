@@ -102,10 +102,12 @@ func (r *registration) start(s abflow.Store, args registerArgs) (obj, error) {
 	return r.goalForm(), nil
 }
 
+const selectionSummary = "開始前に過去データで200通りの割り付けを比べ、主指標と人数の偏りが小さい候補を本番用に固定します。"
+
 func (r *registration) sampleForm(s abflow.Store) obj {
 	r.draft.Start = suggestedStart(s)
 	msg := "合成データで、現行版と変更版の購入率を比べます。\n"
-	msg += registrationSchedule(r.draft.Start, abflow.Duration7) + "\n" + sequentialSummary(r.draft.Plan()) + "\nこの内容で始めますか？"
+	msg += selectionSummary + "\n" + registrationSchedule(r.draft.Start, abflow.Duration7) + "\n" + sequentialSummary(r.draft.Plan()) + "\nこの内容で始めますか？"
 	return r.form(confirmSample, msg, obj{"action": en("サンプル実験", approvePlan, cancelPlan)}, "action")
 }
 
@@ -396,7 +398,7 @@ func (r *registration) planForm() obj {
 	msg := fmt.Sprintf("この内容で登録しますか？\n目的：%s\n主指標：%s（%s）\n対象：%s\n比較：%dグループ。%s\n%s\nデータ：%s\n事前：%s（%s時点）／実験：%s",
 		p.Goal, p.Metric, directionLabel(p.Direction), p.Population, p.Groups, comparison,
 		registrationSchedule(p.Start, r.days), p.Database, p.HistoricalTable, abflow.DisplayTime(p.HistoricalEnd), p.ObservedTable)
-	msg += "\n" + sequentialSummary(p)
+	msg += "\n" + selectionSummary + "\n" + sequentialSummary(p)
 	msg += "\n日別の差の確認には、実験データに開始から24時間ごとの値（daily_values）が必要です。割付前は NULL、割付後の未発生は 0 とします。"
 	if p.SalesGuardrail != nil {
 		msg += fmt.Sprintf("\n売上ガードレール：対象ユーザー1人あたりの売上の減少が、現行版比で%g%%以内かを採用前に別途確認します。この判定では継続率を分析します。", p.SalesGuardrail.MaxDeclinePercent)

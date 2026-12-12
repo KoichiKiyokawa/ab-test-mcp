@@ -671,7 +671,7 @@ func TestMCPSampleRegistration(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, err := s.Load(registered.Plan.ID)
-	if err != nil || st.Plan.Look2Days != abflow.Duration7 || st.Plan.MetricType != abflow.MetricBinary {
+	if err != nil || st.Plan.Look2Days != abflow.Duration7 || st.Plan.MetricType != abflow.MetricBinary || st.Plan.SeedFinder == nil {
 		t.Fatal(st, err)
 	}
 	send(obj{"id": 4, "method": "tools/call", "params": obj{"name": "ab_report", "arguments": obj{"id": st.Plan.ID}}})

@@ -323,6 +323,9 @@ func buildReport(st State, synthetic bool) (reportPage, error) {
 		switch r.Stage {
 		case AnalysisAA:
 			step.Stage = "事前確認（A/A）"
+			if p.SeedFinder != nil {
+				step.Stage = "割付の事前確認"
+			}
 		case AnalysisLook1:
 			step.Stage = "中間判定"
 		case AnalysisLook2:
@@ -334,6 +337,9 @@ func buildReport(st State, synthetic bool) (reportPage, error) {
 		switch r.Outcome {
 		case OutcomeAAPassed:
 			step.Result = "通過"
+			if p.SeedFinder != nil {
+				step.Result = "本番と同じ割り付けで確認"
+			}
 		case OutcomeAAFailed:
 			step.Result = "開始前に停止"
 		case OutcomeStopped:

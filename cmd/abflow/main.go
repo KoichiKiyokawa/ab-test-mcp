@@ -128,7 +128,7 @@ func run(rawArgs []string, defaultDir string, in io.Reader, out io.Writer) error
 		if err != nil {
 			return err
 		}
-		g, err := abflow.Group(st.Plan.Salt, stage, uid, st.Plan.Groups)
+		g, err := st.Plan.Group(stage, uid)
 		if err != nil {
 			return err
 		}

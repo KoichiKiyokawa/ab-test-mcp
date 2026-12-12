@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/cryptotest"
 	"time"
 
 	"abflow/internal/stats"
@@ -333,6 +334,7 @@ func TestCandidatesAndRegisterErrors(t *testing.T) {
 }
 
 func TestPlanAndWorkflow(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 51)
 	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 	s := Store{Dir: t.TempDir(), Now: func() time.Time { return now }, Query: mockQuery}
 	d := sampleDraft(now)
@@ -356,11 +358,6 @@ func TestPlanAndWorkflow(t *testing.T) {
 	}
 	if _, err = s.RegisterDraft(d, cs, Duration14, true); err == nil {
 		t.Fatal("duplicate registration")
-	}
-	st.Plan.Salt = "00000000000000000000000000000000"
-	st.PlanSHA = PlanHash(st.Plan)
-	if err = s.Save(st); err != nil {
-		t.Fatal(err)
 	}
 	if _, err = s.Run(st.Plan.ID, AnalysisLook1, st.Plan.Cut(Look1), hist(14000)); err == nil {
 		t.Fatal("AA bypass")
@@ -661,6 +658,7 @@ func TestAnalyzeBinaryControlDirectionAndAAFail(t *testing.T) {
 }
 
 func TestCUPEDWorkflowEndToEnd(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 51)
 	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 	s := Store{Dir: t.TempDir(), Now: func() time.Time { return now }, Query: mockCUPEDQuery}
 	d := sampleDraft(now)
@@ -706,11 +704,6 @@ func TestCUPEDWorkflowEndToEnd(t *testing.T) {
 
 	st, err := s.RegisterDraft(d, cs, Duration7, true)
 	if err != nil {
-		t.Fatal(err)
-	}
-	st.Plan.Salt = "00000000000000000000000000000000"
-	st.PlanSHA = PlanHash(st.Plan)
-	if err = s.Save(st); err != nil {
 		t.Fatal(err)
 	}
 
