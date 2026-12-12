@@ -1,4 +1,4 @@
-import { devices, expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 const zeroResults = "/search?q=コップ&max=1500&category=kitchen&stock=1&sort=price-asc";
 
@@ -51,7 +51,7 @@ test("B群は0件のときだけ割り付けられ、キーワードと並び順
 });
 
 test.describe("スマートフォン", () => {
-  test.use({ ...devices["Pixel 7"] });
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
 
   test("B群でキーワード自体に一致がなければカテゴリから探し直せる", async ({ page }) => {
     await assign(page, 1);
