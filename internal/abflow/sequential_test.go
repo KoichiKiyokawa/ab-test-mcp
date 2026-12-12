@@ -6,6 +6,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"testing/cryptotest"
 	"time"
 
 	"abflow/internal/stats"
@@ -160,6 +161,7 @@ func TestSequentialInterimDecisions(t *testing.T) {
 }
 
 func TestSequentialCompletionAndLegacyPlan(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 51)
 	// This byte sequence predates Sequential and participates in PlanSHA.
 	const legacy = `{"id":"test","metric":"revenue","population":"all assigned users","metric_type":"mean","direction":"higher","groups":2,"min_n_per_group":30,"start":"2027-01-02T00:00:00Z","look1_days":4,"look2_days":7,"salt":"00000000000000000000000000000000","comparison_mode":"control","database":"/tmp/test.duckdb","historical_table":"hist","historical_end":"2026-12-31T00:00:00Z","observed_table":"observed","target_mde":0.5}`
 	for _, old := range []bool{true, false} {
@@ -173,17 +175,19 @@ func TestSequentialCompletionAndLegacyPlan(t *testing.T) {
 			st := State{Version: 1, Plan: p, PlanSHA: Digest([]byte(legacy)), Status: StatusRegistered}
 			if !old {
 				// Direct registration must also opt into sequential testing.
-				for _, days := range AllDurations() {
-					p.Candidates = append(p.Candidates, Candidate{Days: days, MinExpectedN: 3500})
+				s.Query = mockQuery
+				d := sampleDraft(now)
+				d.Groups, d.ComparisonMode = p.Groups, p.ComparisonMode
+				cs, err := s.Candidates(d)
+				if err != nil {
+					t.Fatal(err)
 				}
-				p.HistoricalSHA = Digest(hist(7000))
-				var err error
+				p.Candidates, p.HistoricalSHA = cs, cs[0].DataSHA
 				st, err = s.Register(p)
 				if err != nil || st.Plan.Sequential == nil || !st.Plan.DailyValuesRequired {
 					t.Fatalf("registration: %+v %v", st.Plan, err)
 				}
-				st.Plan.Salt = p.Salt
-				st.PlanSHA = PlanHash(st.Plan)
+				p = st.Plan
 			}
 			if err := s.Save(st); err != nil {
 				t.Fatal(err)

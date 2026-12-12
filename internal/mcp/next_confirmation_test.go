@@ -61,7 +61,7 @@ func TestNextMetricConfirmation(t *testing.T) {
 				msg := params["message"].(string)
 				source := "実際の割付ログを含めてください"
 				if stage.status == abflow.StatusRegistered {
-					source = "開始前の登録済み履歴スナップショット"
+					source = "登録時と同じ過去データ"
 				}
 				for _, want := range []string{
 					stage.label + "を実行しますか", "指標：" + p.Metric, "集計終了日時：" + abflow.DisplayTime(stage.cut),

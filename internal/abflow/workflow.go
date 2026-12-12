@@ -50,6 +50,7 @@ type Plan struct {
 	SalesGuardrail      *SalesGuardrail   `json:"sales_guardrail,omitempty"`
 	Sequential          *SequentialDesign `json:"sequential,omitempty"`
 	DailyValuesRequired bool              `json:"daily_values_required,omitempty"`
+	SeedFinder          *SeedSelection    `json:"seed_finder,omitempty"`
 }
 
 // SalesGuardrail is a decision criterion reviewed separately from the primary metric.
@@ -79,7 +80,7 @@ func (p Plan) Validate() error {
 	if !p.HistoricalEnd.Before(p.Start) {
 		return fmt.Errorf("historical_end must precede start")
 	}
-	return nil
+	return p.validateSeedSelection()
 }
 
 func (p Plan) validateDesign() error {
@@ -153,7 +154,7 @@ type Report struct {
 	Means             []float64     `json:"means"`
 	CUPED             *CUPEDReport  `json:"cuped,omitempty"`
 	SRMP              float64       `json:"srm_p_value"`
-	Alpha             float64       `json:"per_comparison_alpha"`
+	Alpha             float64       `json:"per_comparison_alpha,omitempty"`
 	Comparisons       []Comparison  `json:"comparisons,omitempty"`
 	BetterThanControl []GroupID     `json:"better_than_control,omitempty"`
 	WorseThanControl  []GroupID     `json:"worse_than_control,omitempty"`
@@ -314,11 +315,30 @@ func (st State) ValidateState() error {
 }
 
 func (s Store) Save(st State) error {
-	p, err := s.path(st.Plan.ID)
+	unlock, err := s.lock(st.Plan.ID)
 	if err != nil {
 		return err
 	}
-	return saveStateFile(p, st)
+	defer unlock()
+	old, err := s.Load(st.Plan.ID)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err == nil && old.PlanSHA != st.PlanSHA {
+		return fmt.Errorf("登録後に実験計画を差し替えることはできません。")
+	}
+	return s.saveLocked(st)
+}
+
+func (s Store) saveLocked(st State) error {
+	if st.PlanSHA != PlanHash(st.Plan) {
+		return fmt.Errorf("state integrity check failed")
+	}
+	path, err := s.path(st.Plan.ID)
+	if err != nil {
+		return err
+	}
+	return saveStateFile(path, st)
 }
 
 func saveStateFile(path string, value any) error {
@@ -359,23 +379,23 @@ func (s Store) Register(p Plan) (State, error) {
 func (s Store) register(p Plan, prepare func(Plan) error) (State, error) {
 	var st State
 	p.DailyValuesRequired = true
+	if p.SeedFinder != nil {
+		return st, fmt.Errorf("登録済みの割り付けを再選定できません。")
+	}
 	if p.Sequential == nil {
 		p.Sequential = newSequentialDesign(p.Pairs())
 	}
 	if err := p.Validate(); err != nil {
 		return st, err
 	}
-	if len(p.Candidates) != 3 || p.HistoricalSHA == "" {
-		return st, fmt.Errorf("MDE candidates and selected snapshot required")
+	if err := p.validateSelectionSnapshot(); err != nil {
+		return st, err
 	}
-	for _, c := range p.Candidates {
-		if c.Days == p.Look2Days {
-			if err := p.CheckDuration(c); err != nil {
-				return st, err
-			}
-		}
+	now := s.NowUTC()
+	if p.HistoricalEnd.After(now) {
+		return st, fmt.Errorf("historical_end is in the future")
 	}
-	if !p.Start.After(s.NowUTC()) {
+	if !p.Start.After(now) {
 		return st, fmt.Errorf("start must be in the future")
 	}
 	unlock, err := s.lock(p.ID)
@@ -387,25 +407,43 @@ func (s Store) register(p Plan, prepare func(Plan) error) (State, error) {
 	if _, err = os.Stat(path); !os.IsNotExist(err) {
 		return st, fmt.Errorf("experiment already exists or inaccessible")
 	}
-	salt, err := NewSalt()
+	base, err := NewSalt()
 	if err != nil {
 		return st, err
 	}
-	p.Salt = salt
+	history, err := s.readSnapshot(p, AnalysisAA)
+	if err != nil {
+		return st, err
+	}
+	p.SeedFinder, err = selectSeed(p, history, base)
+	if err != nil {
+		return st, err
+	}
+	p.Salt = p.SeedFinder.salt()
 	p.Start = p.Start.UTC()
+	if err := p.validateSeedSelection(); err != nil {
+		return st, err
+	}
+	if !p.Start.After(s.NowUTC()) {
+		return st, fmt.Errorf("割り付けの選定中に実験の開始時刻を過ぎたため、登録を中止しました。")
+	}
+	hash := PlanHash(p)
 	if prepare != nil {
 		if err = prepare(p); err != nil {
 			return st, err
+		}
+		if !p.Start.After(s.NowUTC()) {
+			return st, fmt.Errorf("実験の準備中に開始時刻を過ぎたため、登録を中止しました。")
 		}
 	}
 	st = State{
 		Version: 1,
 		Plan:    p,
-		PlanSHA: PlanHash(p),
+		PlanSHA: hash,
 		Status:  StatusRegistered,
 		Reports: []Report{},
 	}
-	return st, s.Save(st)
+	return st, s.saveLocked(st)
 }
 
 // DisplayTime keeps registration and decision times in the same local time zone.
@@ -453,18 +491,73 @@ type Dataset struct {
 	firstDailySHA string
 }
 
+type metricRow struct {
+	id   UserID
+	y, x float64
+}
+
 func ReadData(b []byte, p Plan, stage AnalysisStage) (Dataset, error) {
 	if !stage.Valid() {
 		return Dataset{}, fmt.Errorf("invalid analysis stage %q", stage)
 	}
 	d := Dataset{Groups: make([]stats.BivariateMoments, p.Groups), SHA: Digest(b)}
+	if stage.IsHistorical() && p.SeedFinder != nil && d.SHA != p.HistoricalSHA {
+		return d, fmt.Errorf("historical snapshot changed since planning")
+	}
+	salt, err := p.assignmentSalt(stage.AssignmentStage())
+	if err != nil {
+		return d, err
+	}
+	var daily *dailySummary
+	if p.DailyValuesRequired && !stage.IsHistorical() {
+		if !p.Look2Days.Valid() || p.Look1Days != p.Look2Days.Look1Days() {
+			return d, fmt.Errorf("invalid look schedule")
+		}
+		daily = newDailySummary(p, stage)
+	}
+	err = scanRows(b, p, stage, func(row int, m metricRow, actual, expected *string, dailyValues string) error {
+		g := GroupWithSalt(salt, m.id, p.Groups)
+		if actual != nil {
+			a, err := strconv.Atoi(*actual)
+			if err != nil || GroupID(a) != g {
+				return fmt.Errorf("actual_group differs from SHA-256 assignment at row %d", row)
+			}
+		}
+		if expected != nil {
+			x, err := strconv.Atoi(*expected)
+			if err != nil || GroupID(x) != g {
+				return fmt.Errorf("SQL/Go assignment mismatch at row %d", row)
+			}
+		}
+		d.Groups[g].Add(m.y, m.x)
+		id := Digest([]byte(string(p.Salt) + ":id:" + string(m.id)))
+		d.IDs = append(d.IDs, id)
+		if daily != nil {
+			if err := daily.add(id, g, d.Groups[g].N, m.y, dailyValues); err != nil {
+				return fmt.Errorf("%d行目の daily_values を確認してください。%w", row, err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return d, err
+	}
+	sort.Strings(d.IDs)
+	if daily != nil {
+		daily.finish(&d)
+	}
+	return d, nil
+}
+
+// Validate and parse a snapshot once, independently of the assignment.
+func scanRows(b []byte, p Plan, stage AnalysisStage, visit func(int, metricRow, *string, *string, string) error) error {
 	if !utf8.Valid(b) {
-		return d, fmt.Errorf("CSV must be UTF-8")
+		return fmt.Errorf("CSV must be UTF-8")
 	}
 	r := csv.NewReader(bytes.NewReader(b))
 	h, err := r.Read()
 	if err != nil {
-		return d, err
+		return err
 	}
 	want := []string{"user_id", "metric"}
 	preIdx := -1
@@ -473,38 +566,33 @@ func ReadData(b []byte, p Plan, stage AnalysisStage) (Dataset, error) {
 		want = append(want, "pre_metric")
 	}
 	actualIdx := -1
-	var daily *dailySummary
 	dailyIdx := -1
 	if !stage.IsHistorical() {
 		actualIdx = len(want)
 		want = append(want, "actual_group")
 		if p.DailyValuesRequired {
 			if p.Look1Days <= 0 || p.Look1Days > p.snapshotDays(stage) {
-				return d, fmt.Errorf("invalid look schedule")
+				return fmt.Errorf("invalid look schedule")
 			}
 			dailyIdx = len(h) - 1
 			if dailyIdx < 0 || h[dailyIdx] != "daily_values" {
-				return d, missingDailyValues(p, stage)
+				return missingDailyValues(p, stage)
 			}
 			h = h[:dailyIdx]
-			daily = newDailySummary(p, stage)
+
 		}
 	}
 	if len(h) != len(want) && len(h) != len(want)+1 {
-		return d, fmt.Errorf("expected columns %v and optional expected_group", want)
+		return fmt.Errorf("expected columns %v and optional expected_group", want)
 	}
 	for i, k := range want {
 		if h[i] != k {
-			return d, fmt.Errorf("expected columns %v", want)
+			return fmt.Errorf("expected columns %v", want)
 		}
 	}
 	hasExpected := len(h) > len(want)
 	if hasExpected && h[len(want)] != "expected_group" {
-		return d, fmt.Errorf("unexpected extra column")
-	}
-	salt, err := p.Salt.ForStage(stage.AssignmentStage())
-	if err != nil {
-		return d, err
+		return fmt.Errorf("unexpected extra column")
 	}
 	seen := map[UserID]bool{}
 	for row := 2; ; row++ {
@@ -513,54 +601,43 @@ func ReadData(b []byte, p Plan, stage AnalysisStage) (Dataset, error) {
 			break
 		}
 		if err != nil {
-			return d, err
+			return err
 		}
 		uid, err := ParseUserID(v[0])
 		if err != nil || seen[uid] {
-			return d, fmt.Errorf("empty or duplicate user_id at row %d", row)
+			return fmt.Errorf("empty or duplicate user_id at row %d", row)
 		}
 		seen[uid] = true
-		g := GroupWithSalt(salt, uid, p.Groups)
-		if actualIdx >= 0 {
-			a, err := strconv.Atoi(v[actualIdx])
-			if err != nil || GroupID(a) != g {
-				return d, fmt.Errorf("actual_group differs from SHA-256 assignment at row %d", row)
-			}
-		}
-		if hasExpected {
-			x, err := strconv.Atoi(v[len(want)])
-			if err != nil || GroupID(x) != g {
-				return d, fmt.Errorf("SQL/Go assignment mismatch at row %d", row)
-			}
-		}
 		y, err := strconv.ParseFloat(v[1], 64)
 		if err != nil || !stats.Finite(y) || (p.MetricType == MetricBinary && y != 0 && y != 1) {
-			return d, fmt.Errorf("invalid metric at row %d", row)
+			return fmt.Errorf("invalid metric at row %d", row)
 		}
 		var x float64
 		if preIdx >= 0 {
 			x, err = strconv.ParseFloat(v[preIdx], 64)
 			if err != nil || !stats.Finite(x) {
-				return d, fmt.Errorf("invalid pre_metric at row %d", row)
+				return fmt.Errorf("invalid pre_metric at row %d", row)
 			}
 		}
-		d.Groups[g].Add(y, x)
-		id := Digest([]byte(string(p.Salt) + ":id:" + string(uid)))
-		d.IDs = append(d.IDs, id)
-		if daily != nil {
-			if err := daily.add(id, g, d.Groups[g].N, y, v[dailyIdx]); err != nil {
-				return d, fmt.Errorf("%d行目の daily_values を確認してください。%w", row, err)
-			}
+		var actual, expected *string
+		if actualIdx >= 0 {
+			actual = &v[actualIdx]
+		}
+		if hasExpected {
+			expected = &v[len(want)]
+		}
+		var dailyValues string
+		if dailyIdx >= 0 {
+			dailyValues = v[dailyIdx]
+		}
+		if err := visit(row, metricRow{uid, y, x}, actual, expected, dailyValues); err != nil {
+			return err
 		}
 	}
-	if len(d.IDs) == 0 {
-		return d, fmt.Errorf("empty dataset")
+	if len(seen) == 0 {
+		return fmt.Errorf("empty dataset")
 	}
-	sort.Strings(d.IDs)
-	if daily != nil {
-		daily.finish(&d)
-	}
-	return d, nil
+	return nil
 }
 
 func containsAll(haystack, needles []string) bool {
@@ -571,6 +648,96 @@ func containsAll(haystack, needles []string) bool {
 		}
 	}
 	return i == len(needles)
+}
+
+var (
+	errSRM         = fmt.Errorf("SRM p < 0.001; no effect test performed")
+	errMinimumN    = fmt.Errorf("minimum sample size not reached; no effect test performed")
+	errBinaryCount = fmt.Errorf("binary metric requires >=%d events and non-events per group", minBinaryCount)
+)
+
+// Seed selection and subsequent analysis use the same eligibility rules,
+// including nominal bucket probabilities and within-group CUPED adjustment.
+func (r *Report) prepareGroups(p Plan, groups []stats.BivariateMoments, total int) ([]stats.Moments, float64, error) {
+	// Pearson chi-square goodness-of-fit for SRM, with fixed bucket probabilities.
+	// Fabijan et al. (2019), Diagnosing Sample Ratio Mismatch:
+	// https://www.microsoft.com/en-us/research/publication/diagnosing-sample-ratio-mismatch-in-online-controlled-experiments-a-taxonomy-and-rules-of-thumb-for-practitioners/
+	// Pearson statistic and expected-count rule: https://www.itl.nist.gov/div898/handbook/eda/section3/eda35f.htm
+	chi := 0.0
+	for i, m := range groups {
+		r.Counts = append(r.Counts, m.N)
+		r.Means = append(r.Means, m.MeanY)
+		expected := float64(total) * GroupWeight(GroupID(i), p.Groups)
+		if expected < 5 {
+			return nil, chi, fmt.Errorf("SRM requires expected count >=5 for every group")
+		}
+		delta := float64(m.N) - expected
+		chi += delta * delta / expected
+		if !stats.Finite(m.MeanY) || !stats.Finite(m.M2Y) {
+			return nil, chi, fmt.Errorf("metric moments overflow")
+		}
+	}
+	var err error
+	// Chi-square(k-1) upper tail = Q((k-1)/2, chi/2).
+	// https://www.itl.nist.gov/div898/handbook/eda/section3/eda3666.htm
+	r.SRMP, err = stats.GammaQ(float64(p.Groups-1)/2, chi/2)
+	if err != nil {
+		return nil, chi, err
+	}
+	// 0.001 is the project's SRM threshold; it is not a universal cutoff.
+	// Microsoft documents its different threshold (0.0005):
+	// https://www.microsoft.com/en-us/research/articles/diagnosing-sample-ratio-mismatch-in-a-b-testing/
+	if r.SRMP < srmThreshold {
+		return nil, chi, errSRM
+	}
+	// Minimum sample and binary event counts are local screening heuristics,
+	// not a guarantee that Welch's approximation is accurate for every metric.
+	for _, m := range groups {
+		if m.N < p.MinN {
+			return nil, chi, errMinimumN
+		}
+		if p.MetricType == MetricBinary && (m.Ones < minBinaryCount || m.N-m.Ones < minBinaryCount) {
+			return nil, chi, errBinaryCount
+		}
+	}
+
+	testMoments := make([]stats.Moments, p.Groups)
+	if p.UseCUPED {
+		cuped, err := stats.ApplyCUPED(groups)
+		if err != nil {
+			return nil, chi, err
+		}
+		testMoments = cuped.Adjusted
+		adjMeans := make([]float64, p.Groups)
+		for i, m := range cuped.Adjusted {
+			adjMeans[i] = m.Mean
+		}
+		r.CUPED = &CUPEDReport{
+			Theta:             cuped.Theta,
+			PooledCorrelation: cuped.PooledCorrelation,
+			VarianceReduction: cuped.VarianceReduction,
+			AdjustedMeans:     adjMeans,
+		}
+	} else {
+		for i, m := range groups {
+			testMoments[i] = m.Univariate()
+		}
+	}
+
+	return testMoments, chi, nil
+}
+
+func (p Plan) comparisonPairs(yield func(int, int) bool) {
+	for i := 0; i < p.Groups-1; i++ {
+		if p.ComparisonMode == CompareControl && i > 0 {
+			break
+		}
+		for j := i + 1; j < p.Groups; j++ {
+			if !yield(i, j) {
+				return
+			}
+		}
+	}
 }
 
 func Analyze(p Plan, d Dataset, stage AnalysisStage, cut, now time.Time) (Report, error) {
@@ -585,40 +752,15 @@ func Analyze(p Plan, d Dataset, stage AnalysisStage, cut, now time.Time) (Report
 		Cutoff:   cut,
 		Executed: now,
 		DataSHA:  d.SHA,
-		Alpha:    p.alpha(stage),
 	}
-	// Pearson chi-square goodness-of-fit for SRM, with fixed bucket probabilities.
-	// Fabijan et al. (2019), Diagnosing Sample Ratio Mismatch:
-	// https://www.microsoft.com/en-us/research/publication/diagnosing-sample-ratio-mismatch-in-online-controlled-experiments-a-taxonomy-and-rules-of-thumb-for-practitioners/
-	// Pearson statistic and expected-count rule: https://www.itl.nist.gov/div898/handbook/eda/section3/eda35f.htm
-	total := len(d.IDs)
-	chi := 0.0
-	for i, m := range d.Groups {
-		r.Counts = append(r.Counts, m.N)
-		r.Means = append(r.Means, m.MeanY)
-		expected := float64(total) * GroupWeight(GroupID(i), p.Groups)
-		if expected < 5 {
-			return r, fmt.Errorf("SRM requires expected count >=5 for every group")
-		}
-		delta := float64(m.N) - expected
-		chi += delta * delta / expected
-		if !stats.Finite(m.MeanY) || !stats.Finite(m.M2Y) {
-			return r, fmt.Errorf("metric moments overflow")
-		}
+	selectedHistory := stage == AnalysisAA && p.SeedFinder != nil
+	if !selectedHistory {
+		r.Alpha = p.alpha(stage)
 	}
-	var err error
-	// Chi-square(k-1) upper tail = Q((k-1)/2, chi/2).
-	// https://www.itl.nist.gov/div898/handbook/eda/section3/eda3666.htm
-	r.SRMP, err = stats.GammaQ(float64(p.Groups-1)/2, chi/2)
-	if err != nil {
-		return r, err
-	}
-	// 0.001 is the project's SRM threshold; it is not a universal cutoff.
-	// Microsoft documents its different threshold (0.0005):
-	// https://www.microsoft.com/en-us/research/articles/diagnosing-sample-ratio-mismatch-in-a-b-testing/
-	if r.SRMP < srmThreshold {
+	testMoments, _, err := r.prepareGroups(p, d.Groups, len(d.IDs))
+	if err == errSRM {
 		r.Outcome = OutcomeStopped
-		r.Reason = "SRM p < 0.001; no effect test performed"
+		r.Reason = err.Error()
 		r.Means = nil
 		if stage == AnalysisAA {
 			r.Outcome = OutcomeAAFailed
@@ -626,81 +768,49 @@ func Analyze(p Plan, d Dataset, stage AnalysisStage, cut, now time.Time) (Report
 		}
 		return r, nil
 	}
-	// Minimum sample and binary event counts are local screening heuristics,
-	// not a guarantee that Welch's approximation is accurate for every metric.
-	for _, m := range d.Groups {
-		if m.N < p.MinN {
-			return r, fmt.Errorf("minimum sample size not reached; no effect test performed")
-		}
-		if p.MetricType == MetricBinary && (m.Ones < minBinaryCount || m.N-m.Ones < minBinaryCount) {
-			return r, fmt.Errorf("binary metric requires >=%d events and non-events per group", minBinaryCount)
-		}
+	if err != nil {
+		return r, err
 	}
-
-	testMoments := make([]stats.Moments, p.Groups)
-	if p.UseCUPED {
-		cuped, err := stats.ApplyCUPED(d.Groups)
-		if err != nil {
-			return r, err
-		}
-		testMoments = cuped.Adjusted
-		adjMeans := make([]float64, p.Groups)
-		for i, m := range cuped.Adjusted {
-			adjMeans[i] = m.Mean
-		}
-		r.CUPED = &CUPEDReport{
-			Theta:             cuped.Theta,
-			PooledCorrelation: cuped.PooledCorrelation,
-			VarianceReduction: cuped.VarianceReduction,
-			AdjustedMeans:     adjMeans,
-		}
-	} else {
-		for i, m := range d.Groups {
-			testMoments[i] = m.Univariate()
-		}
+	if selectedHistory {
+		r.Outcome = OutcomeAAPassed
+		r.Reason = "登録時に選定した本番用の割り付けで、過去データの各グループの人数と主指標を確認しました。選定に同じデータを使ったため、独立した検定としては扱えません。"
+		return r, nil
 	}
 
 	wins := make([]int, p.Groups)
 	anySig := false
-	for i := 0; i < p.Groups-1; i++ {
-		if p.ComparisonMode == CompareControl && i > 0 {
-			break
+	for i, j := range p.comparisonPairs {
+		w, err := stats.Welch(testMoments[i], testMoments[j], r.Alpha)
+		if err != nil {
+			return r, err
 		}
-		for j := i + 1; j < p.Groups; j++ {
-			w, err := stats.Welch(testMoments[i], testMoments[j], r.Alpha)
-			if err != nil {
-				return r, err
-			}
-			c := Comparison{
-				A:           GroupID(i),
-				B:           GroupID(j),
-				Difference:  w.Difference,
-				P:           w.P,
-				Lower:       w.Lower,
-				Upper:       w.Upper,
-				Significant: w.Significant,
-			}
-			r.Comparisons = append(r.Comparisons, c)
-			if c.Significant {
-				anySig = true
-				if p.Direction.IsBetter(c.Difference) {
-					wins[j]++
-					if i == 0 {
-						r.BetterThanControl = append(r.BetterThanControl, GroupID(j))
-					}
-				} else {
-					wins[i]++
-					if i == 0 {
-						r.WorseThanControl = append(r.WorseThanControl, GroupID(j))
-					}
+		c := Comparison{
+			A:           GroupID(i),
+			B:           GroupID(j),
+			Difference:  w.Difference,
+			P:           w.P,
+			Lower:       w.Lower,
+			Upper:       w.Upper,
+			Significant: w.Significant,
+		}
+		r.Comparisons = append(r.Comparisons, c)
+		if c.Significant {
+			anySig = true
+			if p.Direction.IsBetter(c.Difference) {
+				wins[j]++
+				if i == 0 {
+					r.BetterThanControl = append(r.BetterThanControl, GroupID(j))
+				}
+			} else {
+				wins[i]++
+				if i == 0 {
+					r.WorseThanControl = append(r.WorseThanControl, GroupID(j))
 				}
 			}
 		}
 	}
-	// Historical A/A is a diagnostic for randomization/metric imbalance, not
-	// proof of equivalence or validation of the live A/B assignment path.
+	// Older plans retain the separate historical assignment and stopping rule.
 	// Kohavi et al. (2009): https://doi.org/10.1007/s10618-008-0114-1
-	// No reseeding and using a separate A/A salt are local policy choices.
 	if stage == AnalysisAA {
 		r.Outcome = OutcomeAAPassed
 		if anySig {
@@ -791,7 +901,7 @@ func (s Store) run(id ExperimentID, stage AnalysisStage, cut time.Time, read fun
 		st.Status = StatusComplete
 		st.FirstIDs = nil
 	}
-	if err = s.Save(st); err != nil {
+	if err = s.saveLocked(st); err != nil {
 		return Report{}, err
 	}
 	return r, nil

@@ -364,39 +364,55 @@ type WelchResult struct {
 	Significant bool
 }
 
-// Welch tests independent group means using the unequal-variance standard error
+// WelchStatistic includes the two-sided p value without inverting the t
+// distribution for a confidence interval on every candidate assignment.
+type WelchStatistic struct {
+	Difference, SE, DF, T, P float64
+}
+
+// WelchTest tests independent group means using the unequal-variance standard error
 // and Welch-Satterthwaite degrees of freedom. For binary or other nonnormal
 // metrics this relies on a large-sample approximation.
 // Test: https://itl.nist.gov/div898/handbook/eda/section3/eda353.htm
-// Confidence interval: https://itl.nist.gov/div898/software/dataplot/refman1/auxillar/diffmean.htm
-func Welch(a, b Moments, alpha float64) (WelchResult, error) {
+func WelchTest(a, b Moments) (WelchStatistic, error) {
 	x, y := a.Variance()/float64(a.N), b.Variance()/float64(b.N)
 	v := x + y
 	d := b.Mean - a.Mean
 	if v <= 0 || !Finite(v) || !Finite(d) {
-		return WelchResult{}, fmt.Errorf("zero or nonfinite standard error")
+		return WelchStatistic{}, fmt.Errorf("zero or nonfinite standard error")
 	}
 	df := v * v / (x*x/float64(a.N-1) + y*y/float64(b.N-1))
 	if !Finite(df) || df <= 0 {
-		return WelchResult{}, fmt.Errorf("invalid Welch df")
+		return WelchStatistic{}, fmt.Errorf("invalid Welch df")
 	}
 	se := math.Sqrt(v)
-	p, e := TP(d/se, df)
+	t := d / se
+	p, e := TP(t, df)
+	if e != nil {
+		return WelchStatistic{}, e
+	}
+	return WelchStatistic{Difference: d, SE: se, DF: df, T: t, P: p}, nil
+}
+
+// Welch adds the confidence interval and threshold decision.
+// https://itl.nist.gov/div898/software/dataplot/refman1/auxillar/diffmean.htm
+func Welch(a, b Moments, alpha float64) (WelchResult, error) {
+	w, e := WelchTest(a, b)
 	if e != nil {
 		return WelchResult{}, e
 	}
-	c, e := TCrit(alpha, df)
+	c, e := TCrit(alpha, w.DF)
 	if e != nil {
 		return WelchResult{}, e
 	}
 	r := WelchResult{
-		Difference:  d,
-		P:           p,
-		Lower:       d - c*se,
-		Upper:       d + c*se,
-		Significant: p <= alpha,
+		Difference:  w.Difference,
+		P:           w.P,
+		Lower:       w.Difference - c*w.SE,
+		Upper:       w.Difference + c*w.SE,
+		Significant: w.P <= alpha,
 	}
-	if !Finite(r.Lower) || !Finite(r.Upper) || !Finite(p) {
+	if !Finite(r.Lower) || !Finite(r.Upper) || !Finite(w.P) {
 		return WelchResult{}, fmt.Errorf("nonfinite result")
 	}
 	return r, nil

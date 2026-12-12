@@ -390,12 +390,18 @@ func Serve(s abflow.Store, in io.Reader, out io.Writer) error {
 							label := "中間判定"
 							if stage == abflow.AnalysisAA {
 								label = "開始前の確認（A/Aテスト）"
+								if st.Plan.SeedFinder != nil {
+									label = "本番用の割り付けの事前確認"
+								}
 							} else if stage == abflow.AnalysisLook2 {
 								label = "本分析（最終判定）"
 							}
 							msg := fmt.Sprintf("%sを実行しますか？\n実験：%s\n指標：%s\n集計終了日時：%s。", label, a.ID, st.Plan.Metric, abflow.DisplayTime(cut))
 							if stage == abflow.AnalysisAA {
-								msg += "開始前の登録済み履歴スナップショットを使います。"
+								msg += "登録時と同じ過去データを使います。"
+								if st.Plan.SeedFinder != nil {
+									msg += "割り付けの選定にも使ったため、独立した検定は行いません。"
+								}
 							} else {
 								msg += "実験開始から集計終了日時までのデータを使います。実際の割付ログを含めてください。"
 							}
