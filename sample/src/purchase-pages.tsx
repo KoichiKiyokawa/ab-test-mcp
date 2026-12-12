@@ -1,5 +1,6 @@
 import { useLocation, useNavigate } from "@solidjs/router";
-import { createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Loading, Show } from "solid-js";
+import { getGroup } from "./assignment";
 import { freeShippingAt, shippingFee, yen } from "./catalog";
 import { demoMember, paymentMethods, type Order, useShop } from "./shop";
 import { Breadcrumbs, EmptyState, Field, Icon, ProductPhoto } from "./ui";
@@ -141,6 +142,19 @@ function Receipt(props: { order: Order }) {
   );
 }
 
+function OrderHistoryGuide() {
+  const group = createMemo(() => getGroup("receipt-return"));
+  return (
+    <Loading>
+      <Show when={group() === 1}>
+        <p class="page-subtitle">
+          注文番号や購入した商品、配送予定は後から確認できます。次回はこのブラウザでログインし、ページ下部の「注文履歴」を開いてください。
+        </p>
+      </Show>
+    </Loading>
+  );
+}
+
 export function CompletePage() {
   const shop = useShop();
   const location = useLocation();
@@ -152,8 +166,13 @@ export function CompletePage() {
           <>
             <div class="completion-heading"><span class="completion-icon"><Icon name="check" /></span><h1>ご注文を受け付けました</h1><p>デモ注文の内容を確認できます。</p></div>
             <section class="order-summary"><h2>注文内容</h2><Receipt order={entry()} /></section>
-            <div class="action-row"><a class="button button-primary" href="/products">買い物を続ける</a>
-              <Show when={shop.activeMember()}><a class="button button-secondary" href="/account/orders">注文履歴を見る</a></Show></div>
+            <div class="action-row">
+              <a class="button button-primary" href="/products">買い物を続ける</a>
+              <Show when={shop.activeMember()}><a class="button button-secondary" href="/account/orders">注文履歴を見る</a></Show>
+              <Show when={entry().memberId !== null && entry().memberId === shop.activeMember()?.id}>
+                <OrderHistoryGuide />
+              </Show>
+            </div>
           </>
         )}
       </Show>
