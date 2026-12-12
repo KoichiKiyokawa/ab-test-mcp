@@ -62,6 +62,7 @@ func (s Store) ExportHTML(id ExperimentID, synthetic bool) (HTMLReport, error) {
 // Deliberately exclude IDs, raw reports, free-form internal diagnostics,
 // database metadata, salts and hashes from the template's view of the state.
 type reportPage struct {
+	Plot                                                *dailyPlot
 	Goal, Population, Metric, Direction, Method, Design string
 	Phase, Title, Explanation, Guardrail                string
 	Start, Cutoff, End, Schedule                        string
@@ -362,6 +363,11 @@ func buildReport(st State, synthetic bool) (reportPage, error) {
 		if err := v.addResults(p, last); err != nil {
 			return reportPage{}, err
 		}
+		plot, err := buildDailyPlot(p, last)
+		if err != nil {
+			return reportPage{}, err
+		}
+		v.Plot = plot
 	}
 	v.describe(st, last)
 	return v, nil

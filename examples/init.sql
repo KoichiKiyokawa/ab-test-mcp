@@ -18,5 +18,7 @@ CREATE TABLE observed (
     metric DOUBLE NOT NULL,
     pre_metric DOUBLE,
     actual_group INTEGER NOT NULL,
+    -- One element per 24 hours since start. NULL before assignment, 0 on days without sales.
+    daily_values DOUBLE[],
     PRIMARY KEY (duration_days, cutoff_at, user_id)
 );

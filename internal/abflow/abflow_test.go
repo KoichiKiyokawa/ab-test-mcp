@@ -351,7 +351,7 @@ func TestPlanAndWorkflow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.Plan.Look1Days != 7 || st.Plan.Look2Days != Duration14 {
+	if st.Plan.Look1Days != 7 || st.Plan.Look2Days != Duration14 || !st.Plan.DailyValuesRequired {
 		t.Fatal(st.Plan)
 	}
 	if _, err = s.RegisterDraft(d, cs, Duration14, true); err == nil {
@@ -366,7 +366,7 @@ func TestPlanAndWorkflow(t *testing.T) {
 		t.Fatal("AA bypass")
 	}
 	r, err := s.RunDuck(st.Plan.ID, AnalysisAA, st.Plan.HistoricalEnd)
-	if err != nil || r.Outcome != OutcomeAAPassed {
+	if err != nil || r.Outcome != OutcomeAAPassed || r.Daily != nil || r.DailyAnalysis != nil {
 		t.Fatalf("AA: %+v %v", r, err)
 	}
 	// AA after start rejected on fresh registered state
@@ -388,9 +388,9 @@ func TestPlanAndWorkflow(t *testing.T) {
 	if _, _, err = fresh.Next(st.Plan.Cut(Look2)); err == nil {
 		t.Fatal("missed look1 window allowed")
 	}
-	observed := func(n int) []byte {
+	observed := func(n int, stage AnalysisStage) []byte {
 		var b strings.Builder
-		b.WriteString("user_id,metric,actual_group,expected_group\n")
+		b.WriteString("user_id,metric,actual_group,expected_group,daily_values\n")
 		for i := 0; i < n; i++ {
 			id := UserID(fmt.Sprintf("u%06d", i))
 			g, _ := Group(st.Plan.Salt, StageAB, id, 3)
@@ -398,39 +398,48 @@ func TestPlanAndWorkflow(t *testing.T) {
 			if i >= 7000 {
 				value += int(g) * 5
 			}
-			fmt.Fprintf(&b, "%s,%d,%d,%d\n", id, value, g, g)
+			fmt.Fprintf(&b, "%s,%d,%d,%d,%s\n", id, value, g, g, singleDayCSV(st.Plan, stage, i >= 7000, float64(value)))
 		}
 		return []byte(b.String())
 	}
 	now = st.Plan.Cut(Look1)
-	r, err = s.Run(st.Plan.ID, AnalysisLook1, now, observed(7000))
-	if err != nil || r.Outcome != OutcomeContinue || r.BestGroup != nil {
+	r, err = s.Run(st.Plan.ID, AnalysisLook1, now, observed(7000, AnalysisLook1))
+	if err != nil || r.Outcome != OutcomeContinue || r.BestGroup != nil || len(r.Daily) != 7 {
 		t.Fatalf("look1: %+v %v", r, err)
 	}
 	// PublicStatus strips FirstIDs
 	pub, err := s.PublicStatus(st.Plan.ID)
-	if err != nil || len(pub.FirstIDs) != 0 {
+	if err != nil || len(pub.FirstIDs) != 0 || pub.FirstDailySHA != "" {
 		t.Fatalf("PublicStatus leaked FirstIDs: %+v %v", pub.FirstIDs, err)
 	}
 	// Early look2 rejected
 	fresh, _ = s.Load(st.Plan.ID)
 	checkEarly(fresh, Look2, "最終判定")
-	if _, err = s.Run(st.Plan.ID, AnalysisLook1, now, observed(7000)); err == nil {
+	fresh.FirstDailySHA = ""
+	if fresh.ValidateState() == nil {
+		t.Fatal("missing first-look daily digest accepted")
+	}
+	if _, err = s.Run(st.Plan.ID, AnalysisLook1, now, observed(7000, AnalysisLook1)); err == nil {
 		t.Fatal("repeated first look")
 	}
 	now = st.Plan.Cut(Look2)
-	if _, err = s.Run(st.Plan.ID, AnalysisLook2, now, observed(6000)); err == nil {
+	if _, err = s.Run(st.Plan.ID, AnalysisLook2, now, observed(6000, AnalysisLook2)); err == nil {
 		t.Fatal("missing cumulative users")
 	}
-	r, err = s.Run(st.Plan.ID, AnalysisLook2, now, observed(14000))
-	if err != nil || r.Outcome != OutcomeComplete || r.BestGroup == nil || *r.BestGroup != 2 {
+	full := observed(14000, AnalysisLook2)
+	changed := strings.Replace(string(full), `"[1,0,`, `"[0,1,`, 1)
+	if _, err = s.Run(st.Plan.ID, AnalysisLook2, now, []byte(changed)); err == nil || !strings.Contains(err.Error(), "中間判定") {
+		t.Fatalf("expected an error for rewritten daily history: %v", err)
+	}
+	r, err = s.Run(st.Plan.ID, AnalysisLook2, now, full)
+	if err != nil || r.Outcome != OutcomeComplete || r.BestGroup == nil || *r.BestGroup != 2 || len(r.Daily) != 14 {
 		t.Fatalf("look2: %+v %v", r, err)
 	}
-	if _, err = s.Run(st.Plan.ID, AnalysisLook2, now, observed(14000)); err == nil {
+	if _, err = s.Run(st.Plan.ID, AnalysisLook2, now, full); err == nil {
 		t.Fatal("third look")
 	}
 	fresh, err = s.Load(st.Plan.ID)
-	if err != nil || len(fresh.Reports) != 3 {
+	if err != nil || len(fresh.Reports) != 3 || fresh.FirstDailySHA != "" {
 		t.Fatal(err)
 	}
 	closeTo(t, fresh.Reports[1].Alpha, st.Plan.Sequential.InterimAlpha)
@@ -713,9 +722,9 @@ func TestCUPEDWorkflowEndToEnd(t *testing.T) {
 		t.Fatalf("expected AA variance reduction > 0.9, got %+v", r.CUPED)
 	}
 
-	observed := func(n int) []byte {
+	observed := func(n int, stage AnalysisStage) []byte {
 		var b strings.Builder
-		b.WriteString("user_id,metric,pre_metric,actual_group,expected_group\n")
+		b.WriteString("user_id,metric,pre_metric,actual_group,expected_group,daily_values\n")
 		for i := 0; i < n; i++ {
 			id := UserID(fmt.Sprintf("u%06d", i))
 			g, _ := Group(st.Plan.Salt, StageAB, id, 2)
@@ -725,20 +734,23 @@ func TestCUPEDWorkflowEndToEnd(t *testing.T) {
 			if i >= 3500 {
 				y += float64(g) * 0.25
 			}
-			fmt.Fprintf(&b, "%s,%.4f,%.4f,%d,%d\n", id, y, x, g, g)
+			fmt.Fprintf(&b, "%s,%.4f,%.4f,%d,%d,%s\n", id, y, x, g, g, singleDayCSV(st.Plan, stage, i >= 3500, y))
 		}
 		return []byte(b.String())
 	}
 
 	now = st.Plan.Cut(Look1)
-	s.Query = func(_, _ string) ([]byte, error) { return observed(3500), nil }
+	s.Query = func(_, _ string) ([]byte, error) { return observed(3500, AnalysisLook1), nil }
 	r, err = s.RunDuck(st.Plan.ID, AnalysisLook1, now)
 	if err != nil || r.Outcome != OutcomeContinue || r.CUPED == nil {
 		t.Fatalf("CUPED look1: %+v %v", r, err)
 	}
+	if len(r.Daily) != st.Plan.Look1Days || !slices.Equal(r.Means, r.Daily[0].Means) {
+		t.Fatalf("daily values must be unadjusted: %+v", r.Daily)
+	}
 
 	now = st.Plan.Cut(Look2)
-	s.Query = func(_, _ string) ([]byte, error) { return observed(7000), nil }
+	s.Query = func(_, _ string) ([]byte, error) { return observed(7000, AnalysisLook2), nil }
 	r, err = s.RunDuck(st.Plan.ID, AnalysisLook2, now)
 	if err != nil || r.Outcome != OutcomeComplete || r.CUPED == nil || r.BestGroup == nil || *r.BestGroup != 1 {
 		t.Fatalf("CUPED look2: %+v %v", r, err)
@@ -794,11 +806,12 @@ func TestDataValidation(t *testing.T) {
 func TestSRMStopsBeforeEffect(t *testing.T) {
 	p := sampleDraft(time.Now()).Plan()
 	d := Dataset{Groups: make([]stats.BivariateMoments, 3), IDs: make([]string, 1000)}
+	d.Daily = []DailyPoint{{Day: 1, Counts: []int{1000, 0, 0}, Means: []float64{.5, 0, 0}}}
 	for i := 0; i < 1000; i++ {
 		d.Groups[0].Add(float64(i%2), 0)
 	}
 	r, err := Analyze(p, d, AnalysisLook1, time.Now(), time.Now())
-	if err != nil || r.Outcome != OutcomeStopped || len(r.Comparisons) != 0 || !strings.Contains(r.Reason, "SRM") || strings.Contains(r.Reason, "継続") {
+	if err != nil || r.Outcome != OutcomeStopped || len(r.Comparisons) != 0 || len(r.Daily) != 0 || r.DailyAnalysis != nil || !strings.Contains(r.Reason, "SRM") || strings.Contains(r.Reason, "継続") {
 		t.Fatalf("%+v %v", r, err)
 	}
 	rAA, err := Analyze(p, d, AnalysisAA, time.Now(), time.Now())

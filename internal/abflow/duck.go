@@ -170,6 +170,9 @@ func SnapshotSQL(p Plan, stage SnapshotStage, days int) (string, error) {
 			return "", err
 		}
 		fields += ", actual_group, " + g + " AS expected_group"
+		if p.DailyValuesRequired {
+			fields += ", to_json(daily_values) AS daily_values"
+		}
 	}
 	cut := p.Start.Add(time.Duration(days) * 24 * time.Hour)
 	if stage.IsHistorical() {
@@ -357,16 +360,18 @@ func (s Store) RunDuck(id ExperimentID, stage AnalysisStage, cut time.Time) (Rep
 }
 
 func (s Store) readSnapshot(p Plan, stage AnalysisStage) ([]byte, error) {
-	days := int(p.Look2Days)
-	if stage == AnalysisLook1 {
-		days = p.Look1Days
-	}
-	q, err := SnapshotSQL(p, stage.SnapshotStage(), days)
+	q, err := SnapshotSQL(p, stage.SnapshotStage(), p.snapshotDays(stage))
 	if err != nil {
 		return nil, err
 	}
 	b, err := s.query(p.Database, q)
 	if err != nil {
+		// Later lines can quote the SQL, including daily_values, even if
+		// another column caused the failure.
+		message, _, _ := strings.Cut(err.Error(), "\n")
+		if p.DailyValuesRequired && !stage.IsHistorical() && strings.Contains(message, "daily_values") {
+			return nil, missingDailyValues(p, stage)
+		}
 		return nil, err
 	}
 	if stage == AnalysisAA && Digest(b) != p.HistoricalSHA {

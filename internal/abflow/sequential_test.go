@@ -179,7 +179,7 @@ func TestSequentialCompletionAndLegacyPlan(t *testing.T) {
 				p.HistoricalSHA = Digest(hist(7000))
 				var err error
 				st, err = s.Register(p)
-				if err != nil || st.Plan.Sequential == nil {
+				if err != nil || st.Plan.Sequential == nil || !st.Plan.DailyValuesRequired {
 					t.Fatalf("registration: %+v %v", st.Plan, err)
 				}
 				st.Plan.Salt = p.Salt
@@ -193,11 +193,20 @@ func TestSequentialCompletionAndLegacyPlan(t *testing.T) {
 				t.Fatalf("AA: %+v %v", aa, err)
 			}
 			var observed strings.Builder
-			observed.WriteString("user_id,metric,actual_group\n")
+			observed.WriteString("user_id,metric,actual_group")
+			if !old {
+				observed.WriteString(",daily_values")
+			}
+			observed.WriteByte('\n')
 			for i := range 1000 {
 				id := UserID(fmt.Sprintf("u%d", i))
 				g, _ := Group(p.Salt, StageAB, id, p.Groups)
-				fmt.Fprintf(&observed, "%s,%d,%d\n", id, i%2+int(g), g)
+				value := i%2 + int(g)
+				fmt.Fprintf(&observed, "%s,%d,%d", id, value, g)
+				if !old {
+					fmt.Fprintf(&observed, ",%s", singleDayCSV(st.Plan, AnalysisLook1, false, float64(value)))
+				}
+				observed.WriteByte('\n')
 			}
 			s.Query = func(_, _ string) ([]byte, error) { return []byte(observed.String()), nil }
 			now = p.Cut(Look1)
@@ -207,7 +216,7 @@ func TestSequentialCompletionAndLegacyPlan(t *testing.T) {
 			}
 			now = p.Cut(Look2)
 			if old {
-				if r.Outcome != OutcomeContinue || r.Alpha != .025 {
+				if r.Outcome != OutcomeContinue || r.Alpha != .025 || len(r.Daily) != 0 {
 					t.Fatalf("legacy look1: %+v", r)
 				}
 				r, err = s.RunDuck(p.ID, AnalysisLook2, now)
@@ -216,7 +225,7 @@ func TestSequentialCompletionAndLegacyPlan(t *testing.T) {
 				}
 				return
 			}
-			if r.Outcome != OutcomeComplete || r.BestGroup == nil || *r.BestGroup != 1 {
+			if r.Outcome != OutcomeComplete || r.BestGroup == nil || *r.BestGroup != 1 || len(r.Daily) != p.Look1Days {
 				t.Fatalf("early result: %+v", r)
 			}
 			s.Query = func(_, _ string) ([]byte, error) {

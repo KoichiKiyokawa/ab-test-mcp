@@ -397,6 +397,7 @@ func (r *registration) planForm() obj {
 		p.Goal, p.Metric, directionLabel(p.Direction), p.Population, p.Groups, comparison,
 		registrationSchedule(p.Start, r.days), p.Database, p.HistoricalTable, abflow.DisplayTime(p.HistoricalEnd), p.ObservedTable)
 	msg += "\n" + sequentialSummary(p)
+	msg += "\n日別の差の確認には、実験データに開始から24時間ごとの値（daily_values）が必要です。割付前は NULL、割付後の未発生は 0 とします。"
 	if p.SalesGuardrail != nil {
 		msg += fmt.Sprintf("\n売上ガードレール：対象ユーザー1人あたりの売上の減少が、現行版比で%g%%以内かを採用前に別途確認します。この判定では継続率を分析します。", p.SalesGuardrail.MaxDeclinePercent)
 	}

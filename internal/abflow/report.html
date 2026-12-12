@@ -10,6 +10,8 @@
   --ink:#333333;
   --muted:#666666;
   --line:#D1D5DB;
+  --zero:#9CA3AF;
+  --series:#52758B;
   --text:0.9375rem;
   --small:0.8125rem;
   --title:1.375rem;
@@ -74,6 +76,26 @@ footer{border-top:1px solid var(--line);margin-top:24px;padding-top:12px}
   details>summary{list-style:none;padding:8px 0}
   details>*{display:block}
 }
+.plot{padding:0 20px 0 56px}
+.plot svg{display:block;width:100%;height:210px;overflow:visible}
+.plot text{font:inherit;font-size:var(--small);fill:var(--muted);dominant-baseline:middle}
+.plot .rule{stroke:var(--line);stroke-width:1}
+.plot .zero{stroke:var(--zero);stroke-width:1}
+.plot .segment{stroke:var(--series);stroke-width:2;stroke-linecap:round}
+.plot .point{fill:var(--series);stroke:white;stroke-width:1.5}
+.plot .peak{stroke:var(--series);stroke-width:2;fill:white}
+.plot .wide{display:none}
+.daily-data{margin-top:8px;border:0}
+.daily-data summary{font-size:var(--small);font-weight:400;color:var(--muted);padding:6px 0}
+.daily-data table{font-size:var(--small)}
+.daily-data th,.daily-data td{padding-top:6px;padding-bottom:6px}
+@media(min-width:42rem){.plot .wide{display:block}}
+@media(max-width:34rem){
+  .plot{padding:0 15px 0 44px}
+  .plot svg{height:188px}
+  .daily-data td{max-width:7em}
+}
+@media print{.plot svg{height:176px}.daily-data summary{display:none}}
 </style>
 </head>
 <body>
@@ -136,6 +158,52 @@ footer{border-top:1px solid var(--line);margin-top:24px;padding-top:12px}
   </table>
   {{with .Adjustment}}<p class="notes">{{.}}</p>{{end}}
 </section>
+<section>
+  <div class="heading"><h2>日別の差</h2>{{with .Plot}}<span class="meta">{{.Unit}}</span>{{end}}</div>
+  {{with .Plot}}
+  <figure>
+    <div class="plot">
+      <svg width="100%" height="210" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="daily-title daily-description">
+        <title id="daily-title">日別の差　{{.Unit}}</title>
+        <desc id="daily-description">{{.Commentary}}</desc>
+        {{range .Ticks}}
+        <line class="{{if .Zero}}zero{{else}}rule{{end}}" x1="0%" x2="100%" y1="{{.Y}}%" y2="{{.Y}}%"/>
+        <text x="-9" y="{{.Y}}%" text-anchor="end">{{.Label}}</text>
+        {{end}}
+        {{range .Lines}}<line class="segment" x1="{{.X1}}%" y1="{{.Y1}}%" x2="{{.X2}}%" y2="{{.Y2}}%"/>{{end}}
+        {{range .Days}}
+        {{if .HasValue}}
+        <circle class="{{if .Peak}}peak{{else}}point{{end}}" cx="{{.X}}%" cy="{{.Y}}%" r="{{if .Peak}}4.5{{else}}3.7{{end}}"><title>{{.Date}}　{{.Delta}}{{if $.Binary}}ポイント{{end}}</title></circle>
+        {{end}}
+        {{if or .Label .Wide}}<text {{if not .Label}}class="wide"{{end}} x="{{.X}}%" y="92%" text-anchor="middle">{{.Date}}</text>{{end}}
+        {{end}}
+      </svg>
+    </div>
+    <figcaption class="notes">{{.Window}}{{if .Adjusted}}日別の比較には調整前の値を使います。{{end}}</figcaption>
+  </figure>
+  <details class="daily-data">
+    <summary>各日の数値と対象者数</summary>
+    <table>
+      <thead><tr><th scope="col">日付</th><th scope="col">A</th><th scope="col">B</th><th scope="col">B − A</th></tr></thead>
+      <tbody>
+      {{range .Days}}
+        <tr><th scope="row">{{.Date}}</th><td>{{.A}}</td><td>{{.B}}</td><td>{{.Delta}}</td></tr>
+      {{end}}
+      </tbody>
+    </table>
+    <p class="notes">各日までに割り付けた人が対象です。{{if $.Binary}}その日に条件を満たした人の割合を比較し、差をポイントで表示します。{{else}}その日だけの1人あたり平均を比較します。{{end}}対象者がいない群がある日は差を表示しません。</p>
+  </details>
+  {{else}}
+  <p>保存した結果に日別の記録がないため、差が特定の日に集中したかは判断できません。</p>
+  {{end}}
+</section>
+{{with .Plot}}
+<section>
+  <div class="heading"><h2>考察</h2></div>
+  <p>{{.Commentary}}</p>
+  {{if $.Synthetic}}<p class="notes">合成データでは、発生日の設定が日ごとの差に影響します。</p>{{end}}
+</section>
+{{end}}
 {{end}}
 <section>
   <div class="heading"><h2>実験の概要</h2></div>
@@ -166,7 +234,7 @@ footer{border-top:1px solid var(--line);margin-top:24px;padding-top:12px}
       </dl>
     </div>
   {{end}}
-  <p class="notes">差の計算と判定には、表示用に丸める前の数値を使っています。</p>
+  <p class="notes">判定は対象期間の全データを用い、表示用に丸める前の値で行いました。{{if .Plot}}日別の差と特定の日を除いた値は、判定に使っていません。{{end}}</p>
 {{end}}
 {{if .Steps}}
 <section>
