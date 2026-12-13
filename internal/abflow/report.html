@@ -96,13 +96,24 @@ footer{border-top:1px solid var(--line);margin-top:24px;padding-top:12px}
   .daily-data td{max-width:7em}
 }
 @media print{.plot svg{height:176px}.daily-data summary{display:none}}
-.context{margin-top:16px}
-.context dl>div{grid-template-columns:4rem minmax(0,1fr)}
-.variants{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
-.variants figcaption{margin-bottom:8px}
-.variants img{display:block;width:100%;height:auto;border:1px solid var(--line)}
-@media(max-width:36rem){.variants{grid-template-columns:1fr}}
-@media print{.variants{grid-template-columns:repeat(2,minmax(0,1fr));break-inside:avoid}.variants img{object-fit:contain;object-position:top;max-height:9cm}}
+.context{margin-top:20px}
+.context dl,.variants{border:1px solid var(--line)}
+.context dl>div{display:grid;grid-template-columns:5rem minmax(0,1fr);gap:0;align-items:stretch;padding:0}
+.context dl>div+div,.variants img{border-top:1px solid var(--line)}
+.context dt,.context dd,.variants figcaption{padding:8px 12px}
+.context dd{word-break:auto-phrase}
+.context dt{border-right:1px solid var(--line);padding-top:10px}
+.variants{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+.variants figure+figure{border-left:1px solid var(--line)}
+.variants img{display:block;width:100%;height:auto;padding:12px}
+@media screen and (max-width:36rem){
+  .context dl>div{grid-template-columns:4rem minmax(0,1fr)}
+  .context dt,.context dd,.variants figcaption{padding-inline:8px}
+  .variants{grid-template-columns:1fr}
+  .variants figure+figure{border-left:0;border-top:1px solid var(--line)}
+  .variants img{padding:8px}
+}
+@media print{.variants{break-inside:avoid}.variants img{object-fit:contain;object-position:top;max-height:9cm}}
 </style>
 </head>
 <body>
