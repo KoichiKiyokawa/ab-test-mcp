@@ -56,12 +56,16 @@ func TestHTMLReportUsesOnlySavedAggregates(t *testing.T) {
 		}
 	}
 	visible := html.UnescapeString(source)
-	for _, want := range []string{"合成データ", p.Goal, p.Population, p.Metric, "低いほど良い", "中間判定で早期終了", `<h1>入力エラー率</h1>`, `変更版で<span class="change">20.00ポイント低下しました。</span>`,
+	for _, want := range []string{"合成データ", p.Goal, p.Population, p.Metric, "低いほど良い", "中間判定で早期終了", `<h1>入力エラー率が改善</h1>`, `変更版では現行版に比べて<span class="change">20.00ポイント低下しました。</span>`,
 		"<table", "対象者", "該当者", "割合", "200人", "60人", "20人", "30.00%", "10.00%", "-30.90 〜 -9.10",
 		"信頼区間", "両側 p 値", "判定基準", "0.00516579", "早期終了のため実施しません", "default-src 'none'"} {
 		if !strings.Contains(visible, want) {
 			t.Errorf("missing %q", want)
 		}
+	}
+	body, footer, ok := strings.Cut(visible, "<footer>")
+	if !ok || strings.Contains(body, "合成データ") || !strings.Contains(footer, "合成データ") {
+		t.Fatal("合成データの注記は末尾のみに表示してください")
 	}
 	if strings.Contains(visible, " → ") || strings.Contains(visible, "が優位です") || strings.Count(visible, "30.00%") != 1 || strings.Count(visible, "10.00%") != 1 {
 		t.Fatal("結果の割合や結論を重複表示しています")
@@ -104,7 +108,7 @@ func TestReportPhasesAndGuardrail(t *testing.T) {
 	} {
 		t.Run(string(tc.status), func(t *testing.T) {
 			page, err := buildReport(State{Plan: p, Status: tc.status, Reports: tc.reports}, false)
-			if err != nil || !strings.Contains(page.Title, tc.want) || len(page.Pairs) != tc.pairs || page.Synthetic {
+			if err != nil || !strings.Contains(page.Title, tc.want) || len(page.Pairs) != tc.pairs || page.Synthetic || page.Change != "" {
 				t.Fatalf("page %+v err %v", page, err)
 			}
 			if tc.status == StatusComplete && (!page.Adjusted || page.Groups[1].Adjusted != "218" || page.Pairs[0].Difference != "+13.00") {
