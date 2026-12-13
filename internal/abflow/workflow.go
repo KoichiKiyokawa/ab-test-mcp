@@ -384,6 +384,8 @@ func (s Store) register(p Plan, prepare func(Plan) error) (State, error) {
 	}
 	if p.Sequential == nil {
 		p.Sequential = newSequentialDesign(p.Pairs())
+	} else if p.Sequential.Method != methodWeighted {
+		return st, fmt.Errorf("新規登録には現在の判定基準で作成した計画を使用してください。")
 	}
 	if err := p.Validate(); err != nil {
 		return st, err

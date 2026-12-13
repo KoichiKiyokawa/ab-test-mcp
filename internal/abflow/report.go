@@ -328,7 +328,7 @@ func buildReport(st State, synthetic bool) (reportPage, error) {
 		v.Direction = "低いほど良い"
 	}
 	if p.Sequential != nil {
-		v.Method = "O’Brien–Fleming 型群逐次検定"
+		v.Method = p.Sequential.Label()
 		switch st.Status {
 		case StatusLook1Done:
 			v.Design = fmt.Sprintf("本分析での両側 p 値の上限は各比較で約%.6gです。", p.Sequential.FinalAlpha)
@@ -339,7 +339,11 @@ func buildReport(st State, synthetic bool) (reportPage, error) {
 		default:
 			v.Design = fmt.Sprintf("各比較の両側 p 値の上限は、中間で約%.6g、本分析で約%.6gです。", p.Sequential.InterimAlpha, p.Sequential.FinalAlpha)
 		}
-		v.Design += "中間時点の情報量を全体の半分と見込み、独立増分を仮定しています。"
+		if p.Sequential.Method == methodCanonical {
+			v.Design += "中間時点の情報量を全体の半分と見込み、独立増分を仮定しています。"
+		} else {
+			v.Design += "中間判定の基準を厳しくし、すべての比較と判定時点で両側の有意水準の合計が5%以内になるように配分しています。"
+		}
 	} else {
 		v.Method = "旧計画の2回判定"
 		if st.Status != StatusLook1Done && st.Status != StatusComplete {

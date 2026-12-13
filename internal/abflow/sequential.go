@@ -7,8 +7,13 @@ import (
 	"abflow/internal/stats"
 )
 
+const (
+	methodWeighted  = "weighted_bonferroni"
+	methodCanonical = "obrien_fleming"
+)
+
 // SequentialDesign freezes both two-sided, per-comparison thresholds at registration.
-// The design assumes independent increments and half the information at look 1.
+// The stored method determines how the original thresholds are validated.
 type SequentialDesign struct {
 	Method       string  `json:"method"`
 	InterimAlpha float64 `json:"interim_alpha"`
@@ -16,17 +21,24 @@ type SequentialDesign struct {
 }
 
 func newSequentialDesign(pairs int) *SequentialDesign {
-	interim, final, err := stats.OBrienFleming(pairs)
+	interim, final, err := stats.WeightedBonferroni(pairs)
 	if err != nil {
 		// Draft.Plan cannot return an error. Leave an invalid design for
 		// validation; nil is reserved for previously registered plans.
 		return &SequentialDesign{}
 	}
 	return &SequentialDesign{
-		Method:       "obrien_fleming",
+		Method:       methodWeighted,
 		InterimAlpha: interim,
 		FinalAlpha:   final,
 	}
+}
+
+func (d SequentialDesign) Label() string {
+	if d.Method == methodCanonical {
+		return "O’Brien–Fleming 型群逐次検定"
+	}
+	return "重み付き Bonferroni 補正"
 }
 
 func (p Plan) validateSequential() error {
@@ -36,11 +48,20 @@ func (p Plan) validateSequential() error {
 	}
 	// A plan can be opened on a different architecture. Allow last-bit
 	// differences in math.Erfc, but always test against the stored values.
-	want := newSequentialDesign(p.Pairs())
+	bounds := stats.WeightedBonferroni
+	if d.Method == methodCanonical {
+		bounds = stats.OBrienFleming
+	} else if d.Method != methodWeighted {
+		return fmt.Errorf("invalid sequential design")
+	}
+	interim, final, err := bounds(p.Pairs())
+	if err != nil {
+		return err
+	}
 	matches := func(got, target float64) bool {
 		return target > 0 && math.Abs(got-target) <= 1e-12*target
 	}
-	if d.Method != want.Method || !matches(d.InterimAlpha, want.InterimAlpha) || !matches(d.FinalAlpha, want.FinalAlpha) {
+	if !matches(d.InterimAlpha, interim) || !matches(d.FinalAlpha, final) {
 		return fmt.Errorf("invalid sequential design or per-comparison thresholds")
 	}
 	return nil

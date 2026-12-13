@@ -75,7 +75,7 @@ async function run(call, clock) {
   assert.match(plan.salt, /^[a-f0-9]{32}$/);
   assert(plan.seed_finder, "登録時の割り付け候補の選定結果がありません。");
   assert.equal(plan.groups, 2);
-  assert.equal(plan.sequential.method, "obrien_fleming");
+  assert.equal(plan.sequential.method, "weighted_bonferroni");
   assert.equal(Date.parse(plan.start), start);
   assert.equal(plan.look1_days, Math.ceil(s.days / 2));
   assert.equal(plan.look2_days, s.days);

@@ -397,8 +397,8 @@ func sequentialSummary(p abflow.Plan) string {
 			condition = "中間で現行版との全比較が有意なら"
 		}
 	}
-	return fmt.Sprintf("O’Brien–Fleming 型の群逐次検定（全体で両側5%%、比較は%d通り）。\n各比較の p 値の上限は中間で約%.6g、本分析で約%.6gです。\n%s、主指標の検定を早期終了します。それ以外は本分析へ進みます。",
-		p.Pairs(), d.InterimAlpha, d.FinalAlpha, condition)
+	return fmt.Sprintf("%s（全体で両側5%%、比較は%d通り）。\n各比較の p 値の上限は中間で約%.6g、本分析で約%.6gです。\n%s、主指標の検定を早期終了します。それ以外は本分析へ進みます。",
+		d.Label(), p.Pairs(), d.InterimAlpha, d.FinalAlpha, condition)
 }
 
 func (r *registration) planForm() obj {
