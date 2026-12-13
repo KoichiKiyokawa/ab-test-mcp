@@ -149,12 +149,10 @@ func (v *reportPage) describe(st State, r Report) {
 			v.Title = v.comparisonLabel() + "に有意差を確認できませんでした"
 			v.Explanation = "どちらの案が優れているかは判断できません。両案が同等とは限りません。"
 		case r.BestGroup != nil && r.BestGroup.Valid(p.Groups):
-			winner := groupName(*r.BestGroup) + "が優位です"
 			if p.Groups == 2 {
-				v.describeChange(r.Comparisons[0])
-
+				v.describeChange(r.Comparisons[0], *r.BestGroup)
 			} else {
-				v.Title = winner
+				v.Title = groupName(*r.BestGroup) + "が優位です"
 				v.Explanation = "主指標が他のすべてのグループより有意に優れていました。"
 			}
 		case p.Groups > 2 && p.ComparisonMode == CompareControl:
@@ -170,7 +168,7 @@ func (v *reportPage) describe(st State, r Report) {
 	}
 }
 
-func (v *reportPage) describeChange(c Comparison) {
+func (v *reportPage) describeChange(c Comparison, winner GroupID) {
 	// The sign always describes B minus A, even for metrics where lower is better.
 	change := "増加"
 	switch {
@@ -181,7 +179,12 @@ func (v *reportPage) describeChange(c Comparison) {
 	case c.Difference < 0:
 		change = "減少"
 	}
-	v.Lead = v.comparisonLabel()
+	// The recorded winner already accounts for the planned metric direction.
+	outcome := "悪化"
+	if winner == c.B {
+		outcome = "改善"
+	}
+	v.Lead = v.comparisonLabel() + "が" + outcome
 	v.Change = strings.TrimPrefix(v.delta(math.Abs(c.Difference)), "+") + change
 	v.Title = v.Lead + "　変更版で" + v.Change
 }

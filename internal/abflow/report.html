@@ -120,12 +120,12 @@ footer{border-top:1px solid var(--line);margin-top:24px;padding-top:12px}
 <main>
 <header>
   <div>abflow　{{if .AA}}事前確認（A/A）報告書{{else}}A/B テスト報告書{{end}}</div>
-  <div>{{if .Synthetic}}合成データ　{{end}}{{.Phase}}</div>
+  <div>{{.Phase}}</div>
 </header>
 <div class="summary">
   {{if .Change}}
   <h1>{{.Lead}}</h1>
-  <p>変更版で<span class="change">{{.Change}}しました。</span></p>
+  <p>変更版では現行版に比べて<span class="change">{{.Change}}しました。</span></p>
   {{else}}<h1>{{.Title}}</h1>{{end}}
   {{with .Explanation}}<p class="explanation">{{.}}</p>{{end}}
   {{with .Guardrail}}<p class="guard">{{.}}</p>{{end}}
@@ -235,7 +235,6 @@ footer{border-top:1px solid var(--line);margin-top:24px;padding-top:12px}
 <section>
   <div class="heading"><h2>考察</h2></div>
   <p>{{.Commentary}}</p>
-  {{if $.Synthetic}}<p class="notes">合成データでは、発生日の設定が日ごとの差に影響します。</p>{{end}}
 </section>
 {{end}}
 {{end}}
@@ -282,7 +281,7 @@ footer{border-top:1px solid var(--line);margin-top:24px;padding-top:12px}
 {{end}}
 <p class="notes"><strong>{{.Method}}</strong>　{{.Design}}</p>
 {{if .Groups}}</details>{{end}}
-{{if .Synthetic}}<footer>この実験には合成データを使用しました。実際のお客様への効果は検証していません。</footer>{{end}}
+{{if .Synthetic}}<footer>この実験には合成データを使用しました。{{if .Plot}}発生日の設定が日ごとの差に影響します。{{end}}実際のお客様への効果は検証していません。</footer>{{end}}
 </main>
 </body>
 </html>

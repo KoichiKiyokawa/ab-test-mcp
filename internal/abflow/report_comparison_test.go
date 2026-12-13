@@ -86,7 +86,7 @@ func TestReportHeadlineAndObservedCounts(t *testing.T) {
 		return v
 	}
 	v := build()
-	if v.Title != "郵便番号の入力エラー率　変更版で11.57ポイント低下" || v.Groups[0].Events != "53人" || v.Groups[1].Events != "20人" ||
+	if v.Title != "郵便番号の入力エラー率が改善　変更版で11.57ポイント低下" || v.Groups[0].Events != "53人" || v.Groups[1].Events != "20人" ||
 		v.Groups[0].Observed != "18.09%" || v.Groups[1].Observed != "6.51%" {
 		t.Fatalf("unexpected headline or observations: %+v", v)
 	}
@@ -94,15 +94,25 @@ func TestReportHeadlineAndObservedCounts(t *testing.T) {
 	r.Means, r.Counts = []float64{b, a}, []int{307, 293}
 	r.Comparisons[0].Difference, r.Comparisons[0].Lower, r.Comparisons[0].Upper = a-b, .0411, .1904
 	v = build()
-	if v.Title != "郵便番号の入力エラー率　変更版で11.57ポイント上昇" || !strings.Contains(v.Pairs[0].Finding, "A（現行版）のほうが有意に低い") || v.Early {
+	if v.Title != "郵便番号の入力エラー率が悪化　変更版で11.57ポイント上昇" || !strings.Contains(v.Pairs[0].Finding, "A（現行版）のほうが有意に低い") || v.Early {
 		t.Fatalf("cannot distinguish improvement from change: %+v", v)
+	}
+	p.Metric, p.Direction = "購入率", DirectionHigher
+	r.BestGroup = new(GroupID(1))
+	if v := build(); v.Lead != "購入率が改善" {
+		t.Fatal(v.Title)
+	}
+	r.Means, r.Counts, r.BestGroup = []float64{a, b}, []int{293, 307}, new(GroupID(0))
+	r.Comparisons[0].Difference, r.Comparisons[0].Lower, r.Comparisons[0].Upper = b-a, -.1904, -.0411
+	if v := build(); v.Lead != "購入率が悪化" {
+		t.Fatal(v.Title)
 	}
 	p.Metric, p.MetricType, p.Direction = "注文額", MetricMean, DirectionHigher
 	r.Means, r.BestGroup = []float64{220, 210}, new(GroupID(1))
 	r.CUPED = &CUPEDReport{AdjustedMeans: []float64{208, 221}, VarianceReduction: .2}
 	r.Comparisons = []Comparison{{A: 0, B: 1, Difference: 13, Lower: 9, Upper: 17, P: .00002, Significant: true}}
 	v = build()
-	if v.Title != "調整後の注文額　変更版で13.00増加" || !strings.Contains(v.Pairs[0].Finding, "調整後の注文額") ||
+	if v.Title != "調整後の注文額が改善　変更版で13.00増加" || !strings.Contains(v.Pairs[0].Finding, "調整後の注文額") ||
 		v.Groups[1].Observed != "210" || v.Groups[1].Adjusted != "221" {
 		t.Fatalf("mixed observed and adjusted results: %+v", v)
 	}
