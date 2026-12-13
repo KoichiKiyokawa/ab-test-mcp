@@ -17,11 +17,11 @@ func TestSequentialPlanAndMDE(t *testing.T) {
 	d := sampleDraft(now)
 	d.Groups = 2
 	p := d.Plan()
-	if p.Sequential == nil || p.Sequential.Method != "obrien_fleming" {
+	if p.Sequential == nil || p.Sequential.Method != "weighted_bonferroni" {
 		t.Fatalf("missing sequential design: %+v", p.Sequential)
 	}
-	closeTo(t, p.Sequential.InterimAlpha, 0.005165786327192367)
-	closeTo(t, p.Sequential.FinalAlpha, 0.04799293736597768)
+	closeTo(t, p.Sequential.InterimAlpha, 0.0046491733330965524)
+	closeTo(t, p.Sequential.FinalAlpha, 0.045350826666903404)
 	s := Store{Dir: t.TempDir(), Now: func() time.Time { return now }, Query: mockQuery}
 	cs, err := s.Candidates(d)
 	if err != nil {
@@ -261,5 +261,43 @@ func TestSequentialCompletionAndLegacyPlan(t *testing.T) {
 				t.Fatal("allowed a final look after early completion")
 			}
 		})
+	}
+}
+
+func TestStoredCanonicalDesign(t *testing.T) {
+	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	d := sampleDraft(now)
+	d.Groups = 2
+	p := d.Plan()
+	current := p.Sequential
+	p.Sequential = &SequentialDesign{Method: "obrien_fleming", InterimAlpha: 0.005165786327192367, FinalAlpha: 0.04799293736597768}
+	p.Salt = "0123456789abcdef0123456789abcdef"
+	s := Store{Dir: t.TempDir(), Now: func() time.Time { return now }}
+	if _, err := s.Register(p); err == nil || !strings.Contains(err.Error(), "新規登録") {
+		t.Fatalf("accepted old method or unexpected error: %v", err)
+	}
+	st := State{Version: 1, Plan: p, PlanSHA: PlanHash(p), Status: StatusRegistered}
+	if err := s.Save(st); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := s.Load(p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.PlanSHA != st.PlanSHA || saved.Plan.alpha(AnalysisLook1) != p.Sequential.InterimAlpha || saved.Plan.alpha(AnalysisLook2) != p.Sequential.FinalAlpha {
+		t.Fatal("changed a saved threshold")
+	}
+	v, err := buildReport(saved, false)
+	if err != nil || !strings.Contains(v.Method, "O’Brien") || !strings.Contains(v.Design, "独立増分") {
+		t.Fatalf("legacy report: %s %s %v", v.Method, v.Design, err)
+	}
+	p.Sequential.Method = current.Method
+	if p.Validate() == nil {
+		t.Fatal("accepted canonical thresholds for weighted Bonferroni")
+	}
+	current.Method = "obrien_fleming"
+	p.Sequential = current
+	if p.Validate() == nil {
+		t.Fatal("accepted weighted thresholds for canonical OBF")
 	}
 }

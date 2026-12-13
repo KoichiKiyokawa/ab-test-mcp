@@ -23,7 +23,7 @@ func TestRegistrationSchedule(t *testing.T) {
 			"開始：" + abflow.DisplayTime(start),
 			fmt.Sprintf("中間判定：%sから（開始の%d日後）", abflow.DisplayTime(start.Add(time.Duration(interim)*24*time.Hour)), interim),
 			fmt.Sprintf("本分析（継続時のみ）：%sから（開始の%d日後）", abflow.DisplayTime(start.Add(time.Duration(final)*24*time.Hour)), final),
-			"O’Brien–Fleming", "早期終了", "0.00516579", "0.0479929",
+			"重み付き Bonferroni", "早期終了", "0.00464917", "0.0453508",
 		} {
 			if !strings.Contains(msg, want) {
 				t.Errorf("missing %q in %q", want, msg)
@@ -67,7 +67,7 @@ func TestRegistrationSchedule(t *testing.T) {
 	}
 	answer(`{"groups":3,"comparison":"すべての組み合わせを比較"}`)
 	all := answer(`{"duration":"14日"}`)["message"].(string)
-	for _, want := range []string{"比較は3通り", "他の全グループ", "0.000688094", "0.0163898"} {
+	for _, want := range []string{"比較は3通り", "他の全グループ", "0.000658145", "0.0160085"} {
 		if !strings.Contains(all, want) {
 			t.Errorf("missing %q in %q", want, all)
 		}

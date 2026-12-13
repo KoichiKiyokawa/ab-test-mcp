@@ -13,6 +13,17 @@ import (
 // The canonical joint normal model has correlation sqrt(1/2).
 // https://pmc.ncbi.nlm.nih.gov/articles/PMC5898546/
 func OBrienFleming(pairs int) (interim, final float64, err error) {
+	return twoLookBounds(pairs, canonicalInterimOnly)
+}
+
+// WeightedBonferroni keeps the O’Brien–Fleming z-boundary ratio but
+// budgets the full interim tail, without subtracting any overlap.
+// The union bound therefore needs no model for dependence between looks.
+func WeightedBonferroni(pairs int) (interim, final float64, err error) {
+	return twoLookBounds(pairs, math.Erfc)
+}
+
+func twoLookBounds(pairs int, interimCost func(float64) float64) (interim, final float64, err error) {
 	if pairs <= 0 {
 		return 0, 0, fmt.Errorf("pair count must be positive")
 	}
@@ -25,9 +36,7 @@ func OBrienFleming(pairs int) (interim, final float64, err error) {
 			break
 		}
 		final = math.Erfc(c / math.Sqrt2)
-		// Evaluate 1 - P(central rectangle) as disjoint tail events
-		// to preserve accuracy when alpha is small.
-		if final+canonicalInterimOnly(c) > alpha {
+		if final+interimCost(c) > alpha {
 			lo = c
 		} else {
 			hi = c
