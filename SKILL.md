@@ -5,7 +5,7 @@ description: Plan and analyze A/B experiments using the abflow MCP server. The s
 
 When the user requests A/B experiment design or analysis, call abflow's MCP tools.
 
-- New experiment: call `ab_register`. Pass `goal`, `metric`, and `database` only when the user already provided those values. The server asks for missing information, estimates detectable effects, and elicits approval of the final plan. Do not answer the form for the user.
+- New experiment: call `ab_register`. Pass `goal`, `metric`, `database`, and `non_inferiority` only when the user already provided those values. The server asks for missing information, estimates detectable effects, and elicits approval of the final plan. Do not answer the form for the user.
 - Team KPI: when asked 「KPIを足す」 without details, ask one short question in chat about what to measure. Once the user describes it, derive a short name and per-user definition from the conversation. Ask one plain-language question in chat if the meaning, value representation, or desired direction remains unclear. Pass the user's description and normalized draft to `ab_kpi_add` for a single confirmation. If the tool returns a question, ask it in chat. Let the user answer the confirmation. Later registration forms list the saved KPI.
 - Sample experiment: call `ab_register` with `sample: true` when the user asks to try synthetic data. The server prepares the database after confirmation. Use `ab_next` to run the sample's stages when allowed.
 - Existing experiment: `ab_status` with its ID; `ab_next` with its ID runs only the next permissible step. Do not substitute a different test, run ad-hoc significance checks, create another ID to retry a failed A/A, or bypass time gates.

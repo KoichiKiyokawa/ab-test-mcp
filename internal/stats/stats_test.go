@@ -355,3 +355,19 @@ func TestWelchNonInferiority(t *testing.T) {
 		}
 	}
 }
+
+func TestWeightedBonferroniOneSided(t *testing.T) {
+	for _, pairs := range []int{1, 2, 5} {
+		interim, final, err := WeightedBonferroniOneSided(pairs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		closeTo(t, interim+final, 0.05/float64(pairs))
+		z1 := math.Sqrt2 * math.Erfcinv(2*interim)
+		z2 := math.Sqrt2 * math.Erfcinv(2*final)
+		closeTo(t, z1/z2, math.Sqrt2)
+	}
+	if _, _, err := WeightedBonferroniOneSided(0); err == nil {
+		t.Fatal("expected error for non-positive pairs")
+	}
+}

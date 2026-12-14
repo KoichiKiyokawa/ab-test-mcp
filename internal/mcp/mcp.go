@@ -92,7 +92,7 @@ func tool(name ToolName, desc string, s obj) obj {
 
 func toolsList() []obj {
 	return []obj{
-		tool(ToolRegister, "Register an experiment through Japanese forms. Pass sample=true when requested, or relay goal, metric and database only if the user already stated them. The user confirms the final plan.", registerSchema()),
+		tool(ToolRegister, "Register an experiment through Japanese forms. Pass sample=true when requested, or relay goal, metric, database and non_inferiority only if the user already stated them. The user confirms the final plan.", registerSchema()),
 		tool(ToolKPIAdd, "Add a reusable team KPI. For 「KPIを足す」 without details, ask in chat what the user wants to measure, e.g. 「何を測りたいですか？ たとえば『返品したユーザーの割合を減らしたい』です」. Once described, prepare the draft from the conversation and pass it to this tool. Ask one plain-language question in chat if the meaning or desired direction is unclear. The user confirms the proposed KPI once in Japanese.", kpiDraftSchema()),
 		tool(ToolNext, "Run one allowed stage after the user confirms the data. Run look2 only if look1 returned CONTINUE. COMPLETE at either look is terminal. Review saved results using ab_status.", schema(obj{"id": str("Experiment ID")}, "id")),
 		tool(ToolStatus, "Return the persisted experiment plan and completed reports; never calculates a new test.", schema(obj{"id": str("Experiment ID")}, "id")),
@@ -428,7 +428,7 @@ func Serve(s abflow.Store, in io.Reader, out io.Writer) error {
 								msg += "\n" + sequentialSummary(st.Plan)
 							} else if stage == abflow.AnalysisLook2 && st.Plan.Sequential != nil {
 								if st.Plan.IsNonInferiority() {
-									msg += fmt.Sprintf("\n本分析での各比較の片側 p 値の上限は約%.6gです。これが最後の判定です。", st.Plan.Sequential.FinalAlpha/2)
+									msg += fmt.Sprintf("\n本分析での各比較の片側 p 値の上限は約%.6gです。これが最後の判定です。", st.Plan.Sequential.FinalAlpha)
 								} else {
 									msg += fmt.Sprintf("\n本分析での各比較の両側 p 値の上限は約%.6gです。これが最後の判定です。", st.Plan.Sequential.FinalAlpha)
 								}

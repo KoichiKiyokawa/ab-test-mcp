@@ -1,6 +1,7 @@
 package abflow
 
 import (
+	"fmt"
 	"math"
 	"os"
 	"strings"
@@ -21,8 +22,25 @@ func TestNonInferiorityValidationAndAlpha(t *testing.T) {
 		t.Fatalf("valid non-inferiority plan failed: %v", err)
 	}
 	closeTo(t, p.alpha(AnalysisAA), 0.05)
-	closeTo(t, p.alpha(AnalysisLook1), p.Sequential.InterimAlpha/2)
-	closeTo(t, p.alpha(AnalysisLook2), p.Sequential.FinalAlpha/2)
+	closeTo(t, p.alpha(AnalysisLook1), p.Sequential.InterimAlpha)
+	closeTo(t, p.alpha(AnalysisLook2), p.Sequential.FinalAlpha)
+	closeTo(t, p.Sequential.InterimAlpha+p.Sequential.FinalAlpha, 0.05)
+
+	// One-sided 5% non-inferiority planning MDE is smaller than two-sided 5% superiority MDE.
+	s := Store{Dir: t.TempDir(), Now: func() time.Time { return now }, Query: mockQuery}
+	niCandidates, err := s.Candidates(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	supDraft := d
+	supDraft.NonInferiorityMargin = 0
+	supCandidates, err := s.Candidates(supDraft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !(niCandidates[0].MDE < supCandidates[0].MDE) {
+		t.Fatalf("expected one-sided 5%% NI MDE (%v) < two-sided 5%% superiority MDE (%v)", niCandidates[0].MDE, supCandidates[0].MDE)
+	}
 
 	// Negative or nonfinite margin is rejected.
 	for _, badMargin := range []float64{-0.1, math.NaN(), math.Inf(1)} {
@@ -213,14 +231,15 @@ func TestNonInferiorityHTMLReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := string(raw)
+	wantCI := fmt.Sprintf("%.6g%%信頼区間", 100*(1-2*p.alpha(AnalysisLook2)))
 	for _, want := range []string{
 		"購入率の非劣性を確認しました",
 		"許容する悪化幅",
 		"2ポイント（非劣性検定）",
 		"非劣性を確認できる目安",
 		"片側 p 値",
-		"95.4649%信頼区間",
-		"片側の有意水準の合計が2.5%以内",
+		wantCI,
+		"片側の有意水準の合計が5%以内",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("missing %q in HTML report", want)

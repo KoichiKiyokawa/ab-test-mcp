@@ -91,8 +91,8 @@ func (d Draft) Plan() Plan {
 		TargetMDE:            d.TargetMDE,
 		NonInferiorityMargin: d.NonInferiorityMargin,
 		UseCUPED:             d.UseCUPED,
-		SalesGuardrail:  d.SalesGuardrail,
-		Sequential:      newSequentialDesign(d.ComparisonMode.Pairs(d.Groups)),
+		SalesGuardrail:       d.SalesGuardrail,
+		Sequential:           newSequentialDesignFor(d.ComparisonMode.Pairs(d.Groups), d.NonInferiorityMargin > 0),
 	}
 }
 
@@ -311,12 +311,17 @@ func (s Store) Candidates(d Draft) ([]Candidate, error) {
 			cupedPct = &pct
 		}
 		// MDE = (z_(1-alpha/2) + z_(1-beta))*sigma*sqrt(1/n1+1/n2).
+		// For one-sided non-inferiority at final alpha, z_(1-alpha) = sqrt(2)*erfcinv(2*alpha).
 		// Two independent means, common variance, normal approximation:
 		// https://doi.org/10.1111/1475-5890.70005
 		// Normal quantile via erfc inverse: https://dlmf.nist.gov/7.1
 		// Approximate 80% marginal power at the planned final boundary.
 		// This does not estimate the probability of stopping at either look.
-		z := math.Sqrt2 * math.Erfcinv(p.Sequential.FinalAlpha)
+		alphaForZ := p.Sequential.FinalAlpha
+		if p.IsNonInferiority() {
+			alphaForZ = 2 * p.Sequential.FinalAlpha
+		}
+		z := math.Sqrt2 * math.Erfcinv(alphaForZ)
 		zp := math.Sqrt2 * math.Erfcinv(.4)
 		mde := (z + zp) * math.Sqrt(varForMDE*(1/n1+1/n2))
 		c.SD = math.Sqrt(varForMDE)

@@ -432,7 +432,7 @@ func (s Store) register(p Plan, prepare func(Plan) error) (State, error) {
 		return st, fmt.Errorf("登録済みの割り付けを再選定できません。")
 	}
 	if p.Sequential == nil {
-		p.Sequential = newSequentialDesign(p.Pairs())
+		p.Sequential = newSequentialDesignFor(p.Pairs(), p.IsNonInferiority())
 	} else if p.Sequential.Method != methodWeighted {
 		return st, fmt.Errorf("新規登録には現在の判定基準で作成した計画を使用してください。")
 	}

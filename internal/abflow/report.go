@@ -370,8 +370,6 @@ func buildReport(st State, synthetic bool) (reportPage, error) {
 		interimA, finalA := p.Sequential.InterimAlpha, p.Sequential.FinalAlpha
 		if p.IsNonInferiority() {
 			sided = "片側"
-			interimA /= 2
-			finalA /= 2
 		}
 		switch st.Status {
 		case StatusLook1Done:
@@ -386,7 +384,7 @@ func buildReport(st State, synthetic bool) (reportPage, error) {
 		if p.Sequential.Method == methodCanonical {
 			v.Design += "中間時点の情報量を全体の半分と見込み、独立増分を仮定しています。"
 		} else if p.IsNonInferiority() {
-			v.Design += "中間判定の基準を厳しくし、すべての比較と判定時点で片側の有意水準の合計が2.5%以内になるように配分しています。"
+			v.Design += "中間判定の基準を厳しくし、すべての比較と判定時点で片側の有意水準の合計が5%以内になるように配分しています。"
 		} else {
 			v.Design += "中間判定の基準を厳しくし、すべての比較と判定時点で両側の有意水準の合計が5%以内になるように配分しています。"
 		}
@@ -394,12 +392,10 @@ func buildReport(st State, synthetic bool) (reportPage, error) {
 		v.Method = "旧計画の2回判定"
 		if st.Status != StatusLook1Done && st.Status != StatusComplete {
 			sided := "両側"
-			a := .025 / float64(p.Pairs())
 			if p.IsNonInferiority() {
 				sided = "片側"
-				a /= 2
 			}
-			v.Design = fmt.Sprintf("各比較の%s p 値の上限は各回約%.6gです。", sided, a)
+			v.Design = fmt.Sprintf("各比較の%s p 値の上限は各回約%.6gです。", sided, .025/float64(p.Pairs()))
 		}
 		v.Design += "中間では早期終了せず、本分析で判定する計画です。"
 	}

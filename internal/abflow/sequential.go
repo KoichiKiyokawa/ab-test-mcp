@@ -21,7 +21,15 @@ type SequentialDesign struct {
 }
 
 func newSequentialDesign(pairs int) *SequentialDesign {
-	interim, final, err := stats.WeightedBonferroni(pairs)
+	return newSequentialDesignFor(pairs, false)
+}
+
+func newSequentialDesignFor(pairs int, nonInferiority bool) *SequentialDesign {
+	bounds := stats.WeightedBonferroni
+	if nonInferiority {
+		bounds = stats.WeightedBonferroniOneSided
+	}
+	interim, final, err := bounds(pairs)
 	if err != nil {
 		// Draft.Plan cannot return an error. Leave an invalid design for
 		// validation; nil is reserved for previously registered plans.
@@ -49,7 +57,12 @@ func (p Plan) validateSequential() error {
 	// A plan can be opened on a different architecture. Allow last-bit
 	// differences in math.Erfc, but always test against the stored values.
 	bounds := stats.WeightedBonferroni
-	if d.Method == methodCanonical {
+	if p.IsNonInferiority() {
+		if d.Method != methodWeighted {
+			return fmt.Errorf("invalid sequential design")
+		}
+		bounds = stats.WeightedBonferroniOneSided
+	} else if d.Method == methodCanonical {
 		bounds = stats.OBrienFleming
 	} else if d.Method != methodWeighted {
 		return fmt.Errorf("invalid sequential design")
@@ -68,25 +81,18 @@ func (p Plan) validateSequential() error {
 }
 
 func (p Plan) alpha(stage AnalysisStage) float64 {
-	var a float64
 	switch {
 	case stage == AnalysisAA:
 		// The diagnostic A/A test uses its own two-sided family.
 		return .05 / float64(p.Pairs())
 	case p.Sequential == nil:
 		// Plans registered before group sequential testing split alpha equally.
-		a = .025 / float64(p.Pairs())
+		return .025 / float64(p.Pairs())
 	case stage == AnalysisLook1:
-		a = p.Sequential.InterimAlpha
+		return p.Sequential.InterimAlpha
 	default:
-		a = p.Sequential.FinalAlpha
+		return p.Sequential.FinalAlpha
 	}
-	if p.IsNonInferiority() {
-		// Non-inferiority uses a one-sided threshold equal to half the two-sided
-		// budget (total 2.5% one-sided), matching the (1 - a) two-sided CI bound.
-		return a / 2
-	}
-	return a
 }
 
 func (r *Report) decide(p Plan, wins []int) {

@@ -59,7 +59,7 @@ func TestRegistrationNonInferiorityFlow(t *testing.T) {
 	planMsg := planForm["message"].(string)
 	for _, want := range []string{
 		"非劣性検定（許容する悪化幅：0.5）",
-		"全体で片側2.5%",
+		"全体で片側5%",
 		"片側 p 値の上限",
 		"中間で非劣性が有意なら",
 	} {
@@ -121,5 +121,51 @@ func TestRegistrationBinaryNonInferiorityMarginPoints(t *testing.T) {
 	}
 	if !strings.Contains(dur["message"].(string), "2ポイント") {
 		t.Fatalf("expected 2ポイント in duration message: %s", dur["message"])
+	}
+}
+
+func TestRegistrationNonInferiorityFromStart(t *testing.T) {
+	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	s := abflow.Store{Dir: t.TempDir(), Query: mockQuery, Now: func() time.Time { return now }}
+
+	// Case 1: Select non-inferiority in the first goal form.
+	var r registration
+	firstForm, err := r.start(s, registerArgs{Database: "/tmp/test.duckdb"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstProps := firstForm["requestedSchema"].(obj)["properties"].(obj)
+	if _, ok := firstProps["test_type"]; !ok {
+		t.Fatalf("missing test_type in first goal form: %+v", firstProps)
+	}
+	answer := func(input string) obj {
+		t.Helper()
+		form, err := r.collect(s, json.RawMessage(input))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return form
+	}
+	answer(`{"goal":"基盤移行で売上を下げない","test_type":"悪化していないことを確認する（非劣性検定）"}`)
+	marginForm := answer(`{"metric":"売上（対象ユーザー1人あたり）"}`)
+	if !strings.Contains(marginForm["message"].(string), "片側有意水準5%") {
+		t.Fatalf("expected non-inferiority margin form immediately after metric: %s", marginForm["message"])
+	}
+	durForm := answer(`{"non_inferiority_margin":0.5}`)
+	if !strings.Contains(durForm["message"].(string), "非劣性を確認できる許容悪化幅の目安") {
+		t.Fatalf("expected non-inferiority duration form directly: %s", durForm["message"])
+	}
+
+	// Case 2: Pass non_inferiority=true directly in ab_register args.
+	var r2 registration
+	if _, err := r2.start(s, registerArgs{Goal: "基盤移行で売上を下げない", Database: "/tmp/test.duckdb", NonInferiority: true}); err != nil {
+		t.Fatal(err)
+	}
+	marginForm2, err := r2.collect(s, json.RawMessage(`{"metric":"売上（対象ユーザー1人あたり）"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(marginForm2["message"].(string), "非劣性マージン") {
+		t.Fatalf("expected margin prompt when non_inferiority arg is true: %s", marginForm2["message"])
 	}
 }

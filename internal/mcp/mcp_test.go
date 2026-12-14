@@ -177,7 +177,7 @@ func TestMCPRegistrationAndTools(t *testing.T) {
 		send(obj{"id": v["id"], "result": obj{"action": "accept", "content": a}})
 		v = recv()
 	}
-	if props := properties(); len(props) != 1 || props["goal"] == nil {
+	if props := properties(); len(props) != 2 || props["goal"] == nil || props["test_type"] == nil {
 		t.Fatal(props)
 	}
 	answer(obj{"goal": "新しい案内でユーザーの売上を増やす"})
