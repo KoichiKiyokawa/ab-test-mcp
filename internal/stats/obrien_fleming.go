@@ -23,6 +23,29 @@ func WeightedBonferroni(pairs int) (interim, final float64, err error) {
 	return twoLookBounds(pairs, math.Erfc)
 }
 
+// WeightedBonferroniOneSided allocates a total one-sided alpha of 0.05/pairs
+// across two looks while keeping the sqrt(2):1 z-boundary ratio.
+func WeightedBonferroniOneSided(pairs int) (interim, final float64, err error) {
+	if pairs <= 0 {
+		return 0, 0, fmt.Errorf("pair count must be positive")
+	}
+	alpha := 0.05 / float64(pairs)
+	lo, hi := 0.0, 10.0
+	for range 60 {
+		c := (lo + hi) / 2
+		if c == lo || c == hi {
+			break
+		}
+		final = 0.5 * math.Erfc(c/math.Sqrt2)
+		if final+0.5*math.Erfc(c) > alpha {
+			lo = c
+		} else {
+			hi = c
+		}
+	}
+	return 0.5 * math.Erfc(hi), 0.5 * math.Erfc(hi/math.Sqrt2), nil
+}
+
 func twoLookBounds(pairs int, interimCost func(float64) float64) (interim, final float64, err error) {
 	if pairs <= 0 {
 		return 0, 0, fmt.Errorf("pair count must be positive")

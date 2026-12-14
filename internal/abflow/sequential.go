@@ -21,7 +21,15 @@ type SequentialDesign struct {
 }
 
 func newSequentialDesign(pairs int) *SequentialDesign {
-	interim, final, err := stats.WeightedBonferroni(pairs)
+	return newSequentialDesignFor(pairs, false)
+}
+
+func newSequentialDesignFor(pairs int, nonInferiority bool) *SequentialDesign {
+	bounds := stats.WeightedBonferroni
+	if nonInferiority {
+		bounds = stats.WeightedBonferroniOneSided
+	}
+	interim, final, err := bounds(pairs)
 	if err != nil {
 		// Draft.Plan cannot return an error. Leave an invalid design for
 		// validation; nil is reserved for previously registered plans.
@@ -49,7 +57,12 @@ func (p Plan) validateSequential() error {
 	// A plan can be opened on a different architecture. Allow last-bit
 	// differences in math.Erfc, but always test against the stored values.
 	bounds := stats.WeightedBonferroni
-	if d.Method == methodCanonical {
+	if p.IsNonInferiority() {
+		if d.Method != methodWeighted {
+			return fmt.Errorf("invalid sequential design")
+		}
+		bounds = stats.WeightedBonferroniOneSided
+	} else if d.Method == methodCanonical {
 		bounds = stats.OBrienFleming
 	} else if d.Method != methodWeighted {
 		return fmt.Errorf("invalid sequential design")
@@ -70,7 +83,7 @@ func (p Plan) validateSequential() error {
 func (p Plan) alpha(stage AnalysisStage) float64 {
 	switch {
 	case stage == AnalysisAA:
-		// The diagnostic A/A test uses its own family.
+		// The diagnostic A/A test uses its own two-sided family.
 		return .05 / float64(p.Pairs())
 	case p.Sequential == nil:
 		// Plans registered before group sequential testing split alpha equally.
@@ -83,6 +96,20 @@ func (p Plan) alpha(stage AnalysisStage) float64 {
 }
 
 func (r *Report) decide(p Plan, wins []int) {
+	if p.IsNonInferiority() {
+		if r.Stage == AnalysisLook1 {
+			allNonInferior := len(r.NonInferiorToControl) == p.Groups-1
+			if p.Sequential == nil || !allNonInferior {
+				r.Outcome = OutcomeContinue
+				r.Reason = p.continuationReason()
+				return
+			}
+		}
+		r.Outcome = OutcomeComplete
+		r.SalesGuardrail = p.SalesGuardrail
+		r.Reason = r.decisionReason(p)
+		return
+	}
 	// Each significant pair awards exactly one win, so at most one group
 	// can beat every other group. Control-only comparisons cannot rank variants.
 	var best *GroupID
@@ -117,6 +144,10 @@ func (p Plan) continuationReason() string {
 	switch {
 	case p.Sequential == nil:
 		reason = "登録時の計画に従い、途中までのデータに有意差があっても早期終了しません。"
+	case p.IsNonInferiority() && p.Groups == 2:
+		reason = "早期終了の基準で主指標の非劣性を確認できませんでした。"
+	case p.IsNonInferiority():
+		reason = "現行版との比較で非劣性を確認できない変更版があります。"
 	case p.Groups == 2:
 		reason = "早期終了の基準で主指標に有意差を確認できませんでした。"
 	case p.ComparisonMode == CompareControl:

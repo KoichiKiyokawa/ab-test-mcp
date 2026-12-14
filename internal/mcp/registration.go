@@ -16,18 +16,20 @@ import (
 )
 
 type registerArgs struct {
-	Sample   bool   `json:"sample"`
-	Goal     string `json:"goal"`
-	Metric   string `json:"metric"`
-	Database string `json:"database"`
+	Sample         bool   `json:"sample"`
+	Goal           string `json:"goal"`
+	Metric         string `json:"metric"`
+	Database       string `json:"database"`
+	NonInferiority bool   `json:"non_inferiority"`
 }
 
 func registerSchema() obj {
 	return schema(obj{
-		"sample":   obj{"type": "boolean", "description": "Use only when the user asked to try a sample"},
-		"goal":     str("Experiment goal already stated by the user"),
-		"metric":   str("Name of a registered KPI already stated by the user"),
-		"database": str("DuckDB path already stated by the user"),
+		"sample":          obj{"type": "boolean", "description": "Use only when the user asked to try a sample"},
+		"goal":            str("Experiment goal already stated by the user"),
+		"metric":          str("Name of a registered KPI already stated by the user"),
+		"database":        str("DuckDB path already stated by the user"),
+		"non_inferiority": obj{"type": "boolean", "description": "Set true only when the user explicitly requested a non-inferiority test"},
 	})
 }
 
@@ -37,6 +39,7 @@ const (
 	askGoal registerStep = iota
 	askMetric
 	askRetention
+	askNonInferiorityMargin
 	chooseDatabase
 	askDatabase
 	chooseTables
@@ -48,22 +51,25 @@ const (
 )
 
 const (
-	otherDatabase    = "別のファイルを指定する"
-	revisitAction    = "再訪する"
-	repurchaseAction = "再購入する"
-	compareControl   = "現行版と各変更版を比較"
-	compareAll       = "すべての組み合わせを比較"
-	editSettings     = "詳細設定を変更する"
-	editDuration     = "期間を変更する"
-	editMetric       = "主指標を変更する"
-	editStart        = "開始日時を変更する"
-	approvePlan      = "この内容で登録する"
-	cancelPlan       = "いったんやめる"
+	otherDatabase      = "別のファイルを指定する"
+	revisitAction      = "再訪する"
+	repurchaseAction   = "再購入する"
+	testSuperiority    = "改善を確認する（優越性検定）"
+	testNonInferiority = "悪化していないことを確認する（非劣性検定）"
+	compareControl     = "現行版と各変更版を比較"
+	compareAll         = "すべての組み合わせを比較"
+	editSettings       = "詳細設定を変更する"
+	editDuration       = "期間を変更する"
+	editMetric         = "主指標を変更する"
+	editStart          = "開始日時を変更する"
+	approvePlan        = "この内容で登録する"
+	cancelPlan         = "いったんやめる"
 )
 
 type registration struct {
 	step           registerStep
 	draft          abflow.Draft
+	nonInferiority bool
 	metricHint     string
 	metricChoice   string
 	kpis           []abflow.KPI
@@ -82,6 +88,7 @@ func (r *registration) form(step registerStep, message string, props obj, requir
 
 func (r *registration) start(s abflow.Store, args registerArgs) (obj, error) {
 	r.metricHint = strings.TrimSpace(args.Metric)
+	r.nonInferiority = args.NonInferiority
 	r.draft = abflow.Draft{
 		Goal:           strings.TrimSpace(args.Goal),
 		Database:       strings.TrimSpace(args.Database),
@@ -90,8 +97,8 @@ func (r *registration) start(s abflow.Store, args registerArgs) (obj, error) {
 		Population:     "テーブルに含まれる対象ユーザー全員（指標が0のユーザーを含む）",
 	}
 	if args.Sample {
-		if r.draft.Goal != "" || r.metricHint != "" || r.draft.Database != "" {
-			return nil, fmt.Errorf("サンプルの登録では、目的・指標・データの指定を省いてください")
+		if r.draft.Goal != "" || r.metricHint != "" || r.draft.Database != "" || args.NonInferiority {
+			return nil, fmt.Errorf("サンプルの登録では、目的・指標・データ・検定方式の指定を省いてください")
 		}
 		return r.sampleForm(s), nil
 	}
@@ -116,8 +123,14 @@ func (r *registration) goalForm() obj {
 	if r.draft.Goal != "" {
 		return r.metricForm()
 	}
-	return r.form(askGoal, "何を変えて、何が良くなれば成功ですか？ 例は「商品詳細に使い方を載せて、売上を増やしたい」です。", obj{
-		"goal": str("試したい変更と期待する結果"),
+	testType := en("検定の種類", testSuperiority, testNonInferiority)
+	testType["default"] = testSuperiority
+	if r.nonInferiority {
+		testType["default"] = testNonInferiority
+	}
+	return r.form(askGoal, "何を変えて、何が良くなれば成功ですか？ 例は「商品詳細に使い方を載せて、売上を増やしたい」です。悪化していないことを確認したい場合は、検定の種類で非劣性検定を選んでください。", obj{
+		"goal":      str("試したい変更と期待する結果"),
+		"test_type": testType,
 	}, "goal")
 }
 
@@ -162,6 +175,23 @@ func (r *registration) retentionForm() obj {
 	return r.form(askRetention, "実験開始時に割り付けた対象者が、選んだ実験期間内に継続した割合を測ります。売上（対象ユーザー1人あたり）は採用前に別途確認します。", obj{
 		"event": event, "max_sales_decline_percent": decline,
 	}, "event", "max_sales_decline_percent")
+}
+
+func (r *registration) nonInferiorityMarginForm(message string) obj {
+	title := "許容する悪化幅（指標と同じ単位）"
+	if r.draft.MetricType == abflow.MetricBinary {
+		title = "許容する悪化幅（ポイント。1%低下まで許容なら1）"
+	}
+	if message == "" {
+		message = fmt.Sprintf("指標「%s」について、変更版が現行版と比べてどの程度まで悪化しても許容するか（非劣性マージン）を入力してください。片側有意水準5%%（2回の判定を通じて合計5%%）で非劣性を検定します。", r.draft.Metric)
+	}
+	prop := obj{"type": "number", "title": title, "minimum": 0}
+	if r.draft.MetricType == abflow.MetricBinary {
+		prop["maximum"] = 100
+	}
+	return r.form(askNonInferiorityMargin, message, obj{
+		"non_inferiority_margin": prop,
+	}, "non_inferiority_margin")
 }
 
 func (r *registration) databaseForm(s abflow.Store) (obj, error) {
@@ -298,7 +328,11 @@ func (r *registration) durationForm() obj {
 	if r.draft.SalesGuardrail != nil {
 		msg += "\nここで選ぶ期間が継続率の最終観測期間です。早期終了した場合、結果は中間判定までの継続率です。"
 	}
-	if p.TargetMDE > 0 {
+	targetEffect := p.TargetMDE
+	if p.IsNonInferiority() {
+		targetEffect = p.NonInferiorityMargin
+		msg += " 許容する悪化幅（非劣性マージン）は" + p.MetricType.FormatPlanningEffect(p.NonInferiorityMargin) + "です。"
+	} else if p.TargetMDE > 0 {
 		msg += " 希望する差は" + p.MetricType.FormatPlanningEffect(p.TargetMDE) + "です。"
 	}
 	var values []string
@@ -311,20 +345,28 @@ func (r *registration) durationForm() obj {
 			continue
 		}
 		values = append(values, label)
-		if recommended == "" && (p.TargetMDE == 0 || c.MDE <= p.TargetMDE) {
+		if recommended == "" && (targetEffect == 0 || c.MDE <= targetEffect) {
 			recommended = label
 		}
-		msg += "\n" + label + "間なら約" + p.MetricType.FormatPlanningEffect(c.MDE) + "の差" + history
+		if p.IsNonInferiority() {
+			msg += "\n" + label + "間なら約" + p.MetricType.FormatPlanningEffect(c.MDE) + "の許容悪化幅" + history
+		} else {
+			msg += "\n" + label + "間なら約" + p.MetricType.FormatPlanningEffect(c.MDE) + "の差" + history
+		}
 		if r.draft.MetricType == abflow.MetricMean && c.Mean > 0 && c.Relative != nil {
 			msg += fmt.Sprintf(" ／ 事前平均比 約%.3g%%", *c.Relative)
 		}
 		if r.draft.UseCUPED && c.CUPEDVarianceReduction != nil {
 			msg += fmt.Sprintf(" ／ 事前データでの分散低減率 %.3g%%", *c.CUPEDVarianceReduction)
 		}
-		if p.TargetMDE > 0 {
-			msg += durationSampleSize(c, p.TargetMDE)
-			if c.MDE > p.TargetMDE {
-				msg += "。希望する差を見つけるには人数が足りない見込みです。"
+		if targetEffect > 0 {
+			msg += durationSampleSize(c, targetEffect)
+			if c.MDE > targetEffect {
+				if p.IsNonInferiority() {
+					msg += "。設定した許容悪化幅で非劣性を確認するには人数が足りない見込みです。"
+				} else {
+					msg += "。希望する差を見つけるには人数が足りない見込みです。"
+				}
 			}
 		}
 	}
@@ -333,12 +375,15 @@ func (r *registration) durationForm() obj {
 		values = append(values, editMetric, cancelPlan)
 	} else {
 		intro := "過去と同じくらいのデータが集まる場合に、本分析の基準で約8割の確率で見つかる差の目安です。早期終了はこの見積もりに含みません。"
+		if p.IsNonInferiority() {
+			intro = "過去と同じくらいのデータが集まり、変更版と現行版に差がない場合に、本分析の基準で約8割の確率で非劣性を確認できる許容悪化幅の目安です。早期終了はこの見積もりに含みません。"
+		}
 		if r.draft.UseCUPED {
 			intro += "開始前の指標を使い、CUPEDでばらつきを調整済みです。"
 		} else if r.draft.MetricType == abflow.MetricBinary {
 			intro += "対象人数が同じ場合、割合が50%に近いほど小さな差を見つけにくくなります。"
 		}
-		if p.TargetMDE > 0 {
+		if targetEffect > 0 {
 			intro += "必要人数は、割付比率と指標のばらつきが同じ場合の全グループの合計です。各グループの最低人数などの条件は別に確認します。"
 		}
 		msg = intro + "期間を選んでください。" + msg
@@ -355,20 +400,25 @@ func (r *registration) durationForm() obj {
 func (r *registration) settingsForm() obj {
 	target := r.draft.TargetMDE
 	title := "見つけたい差（指定がある場合のみ）"
+	margin := r.draft.NonInferiorityMargin
+	marginTitle := "許容する悪化幅（非劣性検定を行う場合のみ）"
 	if r.draft.MetricType == abflow.MetricBinary {
 		title = "見つけたい差（ポイント。10%から11%なら1）"
 		target *= 100
+		marginTitle = "許容する悪化幅（ポイント。非劣性検定で1%低下まで許容なら1）"
+		margin *= 100
 	}
 	comparison := compareControl
 	if r.draft.ComparisonMode == abflow.CompareAll {
 		comparison = compareAll
 	}
 	return r.form(changeSettings, "変更したい項目があれば入力してください。", obj{
-		"population": obj{"type": "string", "title": "対象ユーザーと除外条件", "default": r.draft.Population},
-		"groups":     obj{"type": "integer", "title": "グループ数（現行版を含む）", "minimum": 2, "maximum": abflow.Buckets, "default": r.draft.Groups},
-		"comparison": obj{"type": "string", "title": "比べるグループ", "enum": []string{compareControl, compareAll}, "default": comparison},
-		"cuped":      obj{"type": "boolean", "title": "開始前の指標を使ってばらつきを減らす（CUPED）", "default": r.draft.UseCUPED},
-		"target":     obj{"type": "number", "title": title, "minimum": 0, "default": target, "description": "指定しない場合は0"},
+		"population":             obj{"type": "string", "title": "対象ユーザーと除外条件", "default": r.draft.Population},
+		"groups":                 obj{"type": "integer", "title": "グループ数（現行版を含む）", "minimum": 2, "maximum": abflow.Buckets, "default": r.draft.Groups},
+		"comparison":             obj{"type": "string", "title": "比べるグループ", "enum": []string{compareControl, compareAll}, "default": comparison},
+		"cuped":                  obj{"type": "boolean", "title": "開始前の指標を使ってばらつきを減らす（CUPED）", "default": r.draft.UseCUPED},
+		"target":                 obj{"type": "number", "title": title, "minimum": 0, "default": target, "description": "指定しない場合は0"},
+		"non_inferiority_margin": obj{"type": "number", "title": marginTitle, "minimum": 0, "default": margin, "description": "通常の優越性検定では0"},
 	})
 }
 
@@ -388,6 +438,14 @@ func sequentialSummary(p abflow.Plan) string {
 	d := p.Sequential
 	if d == nil {
 		return "登録時の計画に従い、中間判定後も本分析まで継続します。"
+	}
+	if p.IsNonInferiority() {
+		condition := "中間で非劣性が有意なら"
+		if p.Groups > 2 {
+			condition = "中間で現行版との全比較で非劣性が有意なら"
+		}
+		return fmt.Sprintf("%s（全体で片側5%%、比較は%d通り）。\n各比較の片側 p 値の上限は中間で約%.6g、本分析で約%.6gです。\n%s、主指標の検定を早期終了します。それ以外は本分析へ進みます。",
+			d.Label(), p.Pairs(), d.InterimAlpha, d.FinalAlpha, condition)
 	}
 	condition := "中間で改善または悪化が有意なら"
 	if p.Groups > 2 {
@@ -418,6 +476,9 @@ func (r *registration) planForm() obj {
 	if p.UseCUPED {
 		msg += "\n開始前の指標でばらつきを調整します（CUPED）。"
 	}
+	if p.IsNonInferiority() {
+		msg += "\n検定：非劣性検定（許容する悪化幅：" + p.MetricType.FormatPlanningEffect(p.NonInferiorityMargin) + "）"
+	}
 	if p.TargetMDE > 0 {
 		msg += "\n見つけたい差：" + p.MetricType.FormatPlanningEffect(p.TargetMDE)
 	}
@@ -443,9 +504,21 @@ func (r *registration) advance(s abflow.Store, content json.RawMessage) (obj, an
 func (r *registration) collect(s abflow.Store, content json.RawMessage) (obj, error) {
 	switch r.step {
 	case askGoal:
-		var a struct{ Goal string }
+		var a struct {
+			Goal     string
+			TestType string `json:"test_type"`
+		}
 		if err := strict(content, &a); err != nil {
 			return nil, err
+		}
+		switch a.TestType {
+		case "":
+		case testSuperiority:
+			r.nonInferiority = false
+		case testNonInferiority:
+			r.nonInferiority = true
+		default:
+			return nil, fmt.Errorf("検定の種類を選んでください")
 		}
 		r.draft.Goal = strings.TrimSpace(a.Goal)
 		return r.goalForm(), nil
@@ -453,6 +526,8 @@ func (r *registration) collect(s abflow.Store, content json.RawMessage) (obj, er
 		return r.setMetric(s, content)
 	case askRetention:
 		return r.setRetention(s, content)
+	case askNonInferiorityMargin:
+		return r.setNonInferiorityMargin(s, content)
 	case chooseDatabase, askDatabase:
 		var a struct{ Database string }
 		if err := strict(content, &a); err != nil {
@@ -543,6 +618,9 @@ func (r *registration) setMetric(s abflow.Store, content json.RawMessage) (obj, 
 		r.draft.Direction = k.Direction
 		r.retentionEvent = ""
 		r.draft.SalesGuardrail = nil
+		if r.nonInferiority && r.draft.NonInferiorityMargin == 0 {
+			return r.nonInferiorityMarginForm(""), nil
+		}
 		return r.databaseForm(s)
 	}
 	next := r.metricForm()
@@ -553,6 +631,7 @@ func (r *registration) setMetric(s abflow.Store, content json.RawMessage) (obj, 
 func (r *registration) changeMetric(choice string) {
 	if r.metricChoice != choice {
 		r.draft.TargetMDE = 0
+		r.draft.NonInferiorityMargin = 0
 		r.draft.UseCUPED = false
 	}
 	r.metricChoice = choice
@@ -582,6 +661,7 @@ func (r *registration) setRetention(s abflow.Store, content json.RawMessage) (ob
 	}
 	if r.retentionEvent != a.Event {
 		r.draft.TargetMDE = 0
+		r.draft.NonInferiorityMargin = 0
 		r.draft.UseCUPED = false
 	}
 	r.changeMetric(abflow.RetentionKPI)
@@ -590,16 +670,41 @@ func (r *registration) setRetention(s abflow.Store, content json.RawMessage) (ob
 	r.draft.Metric = metric
 	r.draft.MetricType = abflow.MetricBinary
 	r.draft.SalesGuardrail = &abflow.SalesGuardrail{MaxDeclinePercent: *a.MaxSalesDecline}
+	if r.nonInferiority && r.draft.NonInferiorityMargin == 0 {
+		return r.nonInferiorityMarginForm(""), nil
+	}
+	return r.databaseForm(s)
+}
+
+func (r *registration) setNonInferiorityMargin(s abflow.Store, content json.RawMessage) (obj, error) {
+	var a struct {
+		NonInferiorityMargin *float64 `json:"non_inferiority_margin"`
+	}
+	if err := strict(content, &a); err != nil {
+		return nil, err
+	}
+	if a.NonInferiorityMargin == nil || math.IsNaN(*a.NonInferiorityMargin) || math.IsInf(*a.NonInferiorityMargin, 0) || *a.NonInferiorityMargin <= 0 {
+		return r.nonInferiorityMarginForm("許容する悪化幅は 0 より大きい数値を入力してください。"), nil
+	}
+	margin := *a.NonInferiorityMargin
+	if r.draft.MetricType == abflow.MetricBinary {
+		if margin >= 100 {
+			return r.nonInferiorityMarginForm("割合の指標では、許容する悪化幅を100ポイント未満で入力してください。"), nil
+		}
+		margin /= 100
+	}
+	r.draft.NonInferiorityMargin = margin
 	return r.databaseForm(s)
 }
 
 func (r *registration) setSettings(s abflow.Store, content json.RawMessage) (obj, error) {
 	var a struct {
-		Population string
-		Groups     *int
-		Comparison string
-		CUPED      *bool
-		Target     *float64
+		Population           string
+		Groups               *int
+		Comparison           string
+		CUPED                *bool
+		Target               *float64
+		NonInferiorityMargin *float64 `json:"non_inferiority_margin"`
 	}
 	if err := strict(content, &a); err != nil {
 		return nil, err
@@ -627,6 +732,27 @@ func (r *registration) setSettings(s abflow.Store, content json.RawMessage) (obj
 		r.draft.TargetMDE = *a.Target
 		if r.draft.MetricType == abflow.MetricBinary {
 			r.draft.TargetMDE /= 100
+		}
+	}
+	if a.NonInferiorityMargin != nil {
+		r.draft.NonInferiorityMargin = *a.NonInferiorityMargin
+		if r.draft.MetricType == abflow.MetricBinary {
+			r.draft.NonInferiorityMargin /= 100
+		}
+		r.nonInferiority = r.draft.NonInferiorityMargin > 0
+	}
+	if r.draft.NonInferiorityMargin > 0 {
+		if r.draft.ComparisonMode != abflow.CompareControl {
+			r.draft = before
+			next := r.settingsForm()
+			next["message"] = "非劣性検定では「現行版と各変更版を比較」を選んでください。"
+			return next, nil
+		}
+		if r.draft.MetricType == abflow.MetricBinary && r.draft.NonInferiorityMargin >= 1 {
+			r.draft = before
+			next := r.settingsForm()
+			next["message"] = "割合の指標では、許容する悪化幅を100ポイント未満で入力してください。"
+			return next, nil
 		}
 	}
 	next, err := r.estimate(s)

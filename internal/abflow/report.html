@@ -250,7 +250,8 @@ footer{border-top:1px solid var(--line);margin-top:24px;padding-top:12px}
     <div><dt>開始日時</dt><dd>{{.Start}}</dd></div>
     {{with .Cutoff}}<div><dt>今回の集計終了</dt><dd>{{.}}</dd></div>{{end}}
     <div><dt>当初の計画</dt><dd>{{.Schedule}} 本分析の予定日時は {{.End}} です。{{if .Early}}早期終了のため実施しません。{{end}}</dd></div>
-    {{with .DetectableEffect}}<div><dt>検出できる差の目安</dt><dd>{{.}}。本分析で約80%の確率で検出できる差の事前見積もりです。有意差の判定基準ではありません。</dd></div>{{end}}
+    {{with .NonInferiorityMargin}}<div><dt>許容する悪化幅</dt><dd>{{.}}（非劣性検定）</dd></div>{{end}}
+    {{with .DetectableEffect}}<div><dt>{{if $.NonInferiority}}非劣性を確認できる目安{{else}}検出できる差の目安{{end}}</dt><dd>{{.}}。{{if $.NonInferiority}}真の差がない場合に本分析で約80%の確率で非劣性を確認できる許容悪化幅の事前見積もりです。非劣性の判定基準ではありません。{{else}}本分析で約80%の確率で検出できる差の事前見積もりです。有意差の判定基準ではありません。{{end}}</dd></div>{{end}}
   </dl>
 </section>
 {{end}}
@@ -265,7 +266,7 @@ footer{border-top:1px solid var(--line);margin-top:24px;padding-top:12px}
       <dl>
         {{if not $.Change}}<div><dt>{{if $.Adjusted}}調整後の{{end}}差</dt><dd>{{.Difference}}{{if $.Binary}} ポイント{{end}}</dd></div>{{end}}
         {{if .Interval}}<div><dt>{{$.Confidence}}信頼区間</dt><dd>{{.Interval}}{{if $.Binary}} ポイント{{end}}</dd></div>{{end}}
-        <div><dt>両側 p 値</dt><dd>{{.P}}</dd></div>
+        <div><dt>{{if $.NonInferiority}}片側 p 値{{else}}両側 p 値{{end}}</dt><dd>{{.P}}</dd></div>
         {{if .Alpha}}<div><dt>判定基準</dt><dd>p 値が {{.Alpha}} 以下</dd></div>{{end}}
       </dl>
     </div>

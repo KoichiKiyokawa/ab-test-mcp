@@ -42,8 +42,9 @@ type Plan struct {
 	HistoricalTable TableName      `json:"historical_table"`
 	HistoricalEnd   time.Time      `json:"historical_end"`
 	ObservedTable   TableName      `json:"observed_table"`
-	TargetMDE       float64        `json:"target_mde"`
-	UseCUPED        bool           `json:"use_cuped,omitempty"`
+	TargetMDE            float64        `json:"target_mde"`
+	NonInferiorityMargin float64        `json:"non_inferiority_margin,omitempty"`
+	UseCUPED             bool           `json:"use_cuped,omitempty"`
 	Candidates      []Candidate    `json:"candidates,omitempty"`
 	HistoricalSHA   string         `json:"historical_sha256,omitempty"`
 
@@ -68,6 +69,10 @@ func (p Plan) Cut(look LookNumber) time.Time {
 
 func (p Plan) Pairs() int {
 	return p.ComparisonMode.Pairs(p.Groups)
+}
+
+func (p Plan) IsNonInferiority() bool {
+	return p.NonInferiorityMargin > 0
 }
 
 func (p Plan) Validate() error {
@@ -110,6 +115,17 @@ func (p Plan) validateDesign() error {
 	}
 	if !stats.Finite(p.TargetMDE) || p.TargetMDE < 0 {
 		return fmt.Errorf("target_mde must be non-negative")
+	}
+	if !stats.Finite(p.NonInferiorityMargin) || p.NonInferiorityMargin < 0 {
+		return fmt.Errorf("non_inferiority_margin must be non-negative")
+	}
+	if p.IsNonInferiority() {
+		if p.MetricType == MetricBinary && p.NonInferiorityMargin >= 1 {
+			return fmt.Errorf("binary non_inferiority_margin must be less than 1")
+		}
+		if p.ComparisonMode != CompareControl {
+			return fmt.Errorf("non-inferiority testing only supports control comparison mode")
+		}
 	}
 	if g := p.SalesGuardrail; g != nil && (!stats.Finite(g.MaxDeclinePercent) || g.MaxDeclinePercent < 0 || g.MaxDeclinePercent > 100) {
 		return fmt.Errorf("sales guardrail decline must be between 0 and 100 percent")
@@ -156,9 +172,10 @@ type Report struct {
 	SRMP              float64       `json:"srm_p_value"`
 	Alpha             float64       `json:"per_comparison_alpha,omitempty"`
 	Comparisons       []Comparison  `json:"comparisons,omitempty"`
-	BetterThanControl []GroupID     `json:"better_than_control,omitempty"`
-	WorseThanControl  []GroupID     `json:"worse_than_control,omitempty"`
-	BestGroup         *GroupID      `json:"best_group,omitempty"`
+	BetterThanControl    []GroupID     `json:"better_than_control,omitempty"`
+	WorseThanControl     []GroupID     `json:"worse_than_control,omitempty"`
+	NonInferiorToControl []GroupID     `json:"non_inferior_to_control,omitempty"`
+	BestGroup            *GroupID      `json:"best_group,omitempty"`
 	Reason            string        `json:"reason,omitempty"`
 
 	SalesGuardrail *SalesGuardrail `json:"sales_guardrail_pending_review,omitempty"`
@@ -168,6 +185,38 @@ type Report struct {
 
 func (r Report) decisionReason(p Plan) string {
 	var reason string
+	if p.IsNonInferiority() {
+		margin := p.MetricType.FormatPlanningEffect(p.NonInferiorityMargin)
+		switch {
+		case r.SalesGuardrail != nil:
+			reason = "売上ガードレールの確認待ちです。採用の判断は保留し、対象ユーザー1人あたりの売上を現行版と比較してください。"
+		case p.Groups == 2 && len(r.NonInferiorToControl) == 1:
+			reason = fmt.Sprintf("変更版は現行版に対して許容する悪化幅（%s）を超えて悪化していない（非劣性）ことを確認しました。", margin)
+		case p.Groups == 2:
+			reason = fmt.Sprintf("計画した判定基準では、変更版が現行版に対して許容する悪化幅（%s）を超えて悪化していない（非劣性）とは確認できませんでした。", margin)
+		case len(r.NonInferiorToControl) == p.Groups-1:
+			reason = fmt.Sprintf("すべての変更版で、現行版に対して許容する悪化幅（%s）を超えて悪化していない（非劣性）ことを確認しました。", margin)
+		case len(r.NonInferiorToControl) > 0:
+			reason = fmt.Sprintf("一部の変更版で、現行版に対して許容する悪化幅（%s）を超えない（非劣性）ことを確認しました。確認できなかった変更版もあります。", margin)
+		default:
+			reason = fmt.Sprintf("どの変更版も、現行版に対して許容する悪化幅（%s）を超えない（非劣性）とは確認できませんでした。", margin)
+		}
+		if r.Stage == AnalysisLook1 {
+			finding := "主指標の非劣性を確認した"
+			if p.Groups > 2 {
+				finding = "現行版とのすべての比較で主指標の非劣性を確認した"
+			}
+			reason = "中間判定で" + finding + "ため、検定を早期終了しました。本分析は行いません。" + reason
+		} else {
+			reason = "最終判定（本分析）が完了しました。" + reason
+		}
+		if r.CUPED != nil {
+			reason += "調整前の平均は means です。検定には CUPED 調整後の平均（cuped.adjusted_means）を使いました。" +
+				"difference_b_minus_a はグループ b の調整後の平均からグループ a の調整後の平均を引いた値です。" +
+				"cuped.variance_reduction は分散の低減率で、例えば 0.03 は 3% の低減を表します。"
+		}
+		return reason
+	}
 	switch {
 	case r.SalesGuardrail != nil:
 		reason = "売上ガードレールの確認待ちです。勝者の確定と採用の判断は保留し、対象ユーザー1人あたりの売上を現行版と比較してください。"
@@ -383,7 +432,7 @@ func (s Store) register(p Plan, prepare func(Plan) error) (State, error) {
 		return st, fmt.Errorf("登録済みの割り付けを再選定できません。")
 	}
 	if p.Sequential == nil {
-		p.Sequential = newSequentialDesign(p.Pairs())
+		p.Sequential = newSequentialDesignFor(p.Pairs(), p.IsNonInferiority())
 	} else if p.Sequential.Method != methodWeighted {
 		return st, fmt.Errorf("新規登録には現在の判定基準で作成した計画を使用してください。")
 	}
@@ -781,8 +830,15 @@ func Analyze(p Plan, d Dataset, stage AnalysisStage, cut, now time.Time) (Report
 
 	wins := make([]int, p.Groups)
 	anySig := false
+	nonInferiority := stage != AnalysisAA && p.IsNonInferiority()
 	for i, j := range p.comparisonPairs {
-		w, err := stats.Welch(testMoments[i], testMoments[j], r.Alpha)
+		var w stats.WelchResult
+		var err error
+		if nonInferiority {
+			w, err = stats.WelchNonInferiority(testMoments[i], testMoments[j], p.NonInferiorityMargin, p.Direction == DirectionHigher, r.Alpha)
+		} else {
+			w, err = stats.Welch(testMoments[i], testMoments[j], r.Alpha)
+		}
 		if err != nil {
 			return r, err
 		}
@@ -798,7 +854,11 @@ func Analyze(p Plan, d Dataset, stage AnalysisStage, cut, now time.Time) (Report
 		r.Comparisons = append(r.Comparisons, c)
 		if c.Significant {
 			anySig = true
-			if p.Direction.IsBetter(c.Difference) {
+			if nonInferiority {
+				if i == 0 {
+					r.NonInferiorToControl = append(r.NonInferiorToControl, GroupID(j))
+				}
+			} else if p.Direction.IsBetter(c.Difference) {
 				wins[j]++
 				if i == 0 {
 					r.BetterThanControl = append(r.BetterThanControl, GroupID(j))
