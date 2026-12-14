@@ -282,7 +282,7 @@ func Serve(s abflow.Store, in io.Reader, out io.Writer) error {
 				"protocolVersion": string(version),
 				"capabilities":    obj{"tools": obj{}},
 				"serverInfo":      obj{"name": "abflow", "version": "0.1.0"},
-				"instructions":    "For a new KPI, ask in chat what to measure if unclear, then pass the conversation-based draft to ab_kpi_add. Call ab_register, then ab_next for each allowed stage. Only relay values the user already provided. Wait for the user to answer every form. Run look2 only after CONTINUE at look1. COMPLETE ends testing even at look1. On completion, call ab_report and give the user a link to the local HTML file. Report a winner only if the completed report has best_group. If a report contains sales_guardrail_pending_review, report the primary results and defer adoption until sales are verified.",
+				"instructions":    "For a new KPI, ask in chat what to measure if unclear, then pass the conversation-based draft to ab_kpi_add. Call ab_register, then ab_next for each allowed stage. Only relay values the user already provided. Wait for the user to answer every form. Run look2 only after CONTINUE at look1. COMPLETE ends testing even at look1. On completion, call ab_report and give the user a link to the local HTML file. Report a winner only if the completed report has best_group. For non-inferiority plans, report non-inferiority only for groups listed in non_inferior_to_control and do not claim superiority. If a report contains sales_guardrail_pending_review, report the primary results and defer adoption until sales are verified.",
 			}); err != nil {
 				return err
 			}
@@ -427,7 +427,11 @@ func Serve(s abflow.Store, in io.Reader, out io.Writer) error {
 							if stage == abflow.AnalysisLook1 {
 								msg += "\n" + sequentialSummary(st.Plan)
 							} else if stage == abflow.AnalysisLook2 && st.Plan.Sequential != nil {
-								msg += fmt.Sprintf("\n本分析での各比較の両側 p 値の上限は約%.6gです。これが最後の判定です。", st.Plan.Sequential.FinalAlpha)
+								if st.Plan.IsNonInferiority() {
+									msg += fmt.Sprintf("\n本分析での各比較の片側 p 値の上限は約%.6gです。これが最後の判定です。", st.Plan.Sequential.FinalAlpha/2)
+								} else {
+									msg += fmt.Sprintf("\n本分析での各比較の両側 p 値の上限は約%.6gです。これが最後の判定です。", st.Plan.Sequential.FinalAlpha)
+								}
 							}
 							if stage != abflow.AnalysisAA && st.Plan.SalesGuardrail != nil {
 								msg += "\n継続率を分析します。採用前に売上ガードレールを別途確認してください。"

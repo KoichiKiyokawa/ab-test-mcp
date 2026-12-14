@@ -88,8 +88,9 @@ type reportPage struct {
 	Phase, Title, Explanation, Guardrail                string
 	Start, Cutoff, End, Schedule                        string
 	Confidence, Adjustment, DetectableEffect            string
+	NonInferiorityMargin                                string
 	Lead, Change, PairNote                              string
-	Synthetic, Binary, Adjusted, Early                  bool
+	Synthetic, Binary, Adjusted, Early, NonInferiority  bool
 	Groups                                              []groupRow
 	Pairs                                               []pairRow
 	Steps                                               []reportStep
@@ -145,6 +146,8 @@ func (v *reportPage) describe(st State, r Report) {
 		case p.SalesGuardrail != nil || r.SalesGuardrail != nil:
 			v.Title = "売上を確認するまで採用判断を保留します"
 			v.Explanation = strings.TrimSuffix(v.PairNote, "採用判断は保留です。")
+		case p.IsNonInferiority():
+			v.describeNonInferiority(p, r)
 		case p.Groups == 2 && !r.Comparisons[0].Significant:
 			v.Title = v.comparisonLabel() + "に有意差を確認できませんでした"
 			v.Explanation = "どちらの案が優れているかは判断できません。両案が同等とは限りません。"
@@ -165,6 +168,26 @@ func (v *reportPage) describe(st State, r Report) {
 				v.Explanation = "主指標には有意差がありましたが、どちらの案が優位かは記録されていません。"
 			}
 		}
+	}
+}
+
+func (v *reportPage) describeNonInferiority(p Plan, r Report) {
+	switch {
+	case p.Groups == 2 && r.Comparisons[0].Significant:
+		v.Title = v.comparisonLabel() + "の非劣性を確認しました"
+		v.Explanation = fmt.Sprintf("変更版は現行版に比べて許容する悪化幅（%s）を超えて悪化していないと判定しました。", v.NonInferiorityMargin)
+	case p.Groups == 2:
+		v.Title = v.comparisonLabel() + "の非劣性を確認できませんでした"
+		v.Explanation = fmt.Sprintf("変更版が現行版に比べて許容する悪化幅（%s）を超えて悪化していないとは言えませんでした。", v.NonInferiorityMargin)
+	case len(r.NonInferiorToControl) == p.Groups-1:
+		v.Title = "すべての変更版で非劣性を確認しました"
+		v.Explanation = fmt.Sprintf("すべての変更版について、現行版に比べて許容する悪化幅（%s）を超えて悪化していないと判定しました。", v.NonInferiorityMargin)
+	case len(r.NonInferiorToControl) > 0:
+		v.Title = "一部の変更版で非劣性を確認しました"
+		v.Explanation = fmt.Sprintf("現行版との比較で許容する悪化幅（%s）を超えないと判定できた変更版と、確認できなかった変更版があります。各比較の結果を確認してください。", v.NonInferiorityMargin)
+	default:
+		v.Title = v.comparisonLabel() + "の非劣性を確認できませんでした"
+		v.Explanation = fmt.Sprintf("どの変更版も、現行版に比べて許容する悪化幅（%s）を超えて悪化していないとは言えませんでした。", v.NonInferiorityMargin)
 	}
 }
 
@@ -251,10 +274,14 @@ func (v *reportPage) addResults(p Plan, r Report) error {
 	if v.Adjusted {
 		v.Adjustment = fmt.Sprintf("実験前の指標を使ってばらつきを調整し、調整後の値で比較しました（CUPED）。分散の低減率は%.2f%%です。", r.CUPED.VarianceReduction*100)
 	}
-	if r.Alpha > 0 && r.Alpha < 1 {
-		v.Confidence = fmt.Sprintf("%.6g%%", 100*(1-r.Alpha))
+	alphaForCI := r.Alpha
+	if p.IsNonInferiority() {
+		alphaForCI = 2 * r.Alpha
+	}
+	if alphaForCI > 0 && alphaForCI < 1 {
+		v.Confidence = fmt.Sprintf("%.6g%%", 100*(1-alphaForCI))
 		if v.Confidence == "100%" {
-			v.Confidence = strconv.FormatFloat(100*(1-r.Alpha), 'f', -1, 64) + "%"
+			v.Confidence = strconv.FormatFloat(100*(1-alphaForCI), 'f', -1, 64) + "%"
 		}
 	}
 	display := func(x float64) string {
@@ -287,7 +314,13 @@ func (v *reportPage) addResults(p Plan, r Report) error {
 		}
 		a, b := v.Groups[c.A].Label, v.Groups[c.B].Label
 		row := pairRow{Contrast: b + " − " + a, Difference: v.delta(c.Difference), P: reportPValue(c.P), Finding: metric + "に有意差を確認できませんでした。"}
-		if c.Significant {
+		if p.IsNonInferiority() {
+			if c.Significant {
+				row.Finding = fmt.Sprintf("%sは%sが%sに対して非劣性です（許容する悪化幅 %s を超えない）。", metric, b, a, v.NonInferiorityMargin)
+			} else {
+				row.Finding = fmt.Sprintf("%sは%sが%sに対して非劣性とは確認できませんでした。", metric, b, a)
+			}
+		} else if c.Significant {
 			group, direction := a, "高い"
 			if p.Direction.IsBetter(c.Difference) {
 				group = b
@@ -316,8 +349,12 @@ func (v *reportPage) addResults(p Plan, r Report) error {
 func buildReport(st State, synthetic bool) (reportPage, error) {
 	p := st.Plan
 	v := reportPage{Goal: p.Goal, Metric: p.Metric, Population: p.Population, Binary: p.MetricType == MetricBinary,
+		NonInferiority: p.IsNonInferiority(),
 		Synthetic: synthetic, Direction: "高いほど良い", Start: DisplayTime(p.Start), End: DisplayTime(p.Cut(Look2)),
 		Schedule: fmt.Sprintf("最長%d日間。開始%d日後に中間判定を行います。", p.Look2Days, p.Look1Days)}
+	if p.IsNonInferiority() {
+		v.NonInferiorityMargin = p.MetricType.FormatPlanningEffect(p.NonInferiorityMargin)
+	}
 	for _, c := range p.Candidates {
 		if c.Days == p.Look2Days && c.MDE > 0 {
 			v.DetectableEffect = fmt.Sprintf("%d日間で約%s", c.Days, p.MetricType.FormatPlanningEffect(c.MDE))
@@ -329,25 +366,40 @@ func buildReport(st State, synthetic bool) (reportPage, error) {
 	}
 	if p.Sequential != nil {
 		v.Method = p.Sequential.Label()
+		sided := "両側"
+		interimA, finalA := p.Sequential.InterimAlpha, p.Sequential.FinalAlpha
+		if p.IsNonInferiority() {
+			sided = "片側"
+			interimA /= 2
+			finalA /= 2
+		}
 		switch st.Status {
 		case StatusLook1Done:
-			v.Design = fmt.Sprintf("本分析での両側 p 値の上限は各比較で約%.6gです。", p.Sequential.FinalAlpha)
+			v.Design = fmt.Sprintf("本分析での%s p 値の上限は各比較で約%.6gです。", sided, finalA)
 		case StatusComplete:
 			if len(st.Reports) > 0 && st.Reports[len(st.Reports)-1].Stage == AnalysisLook2 {
-				v.Design = fmt.Sprintf("中間判定での両側 p 値の上限は各比較で約%.6gでした。", p.Sequential.InterimAlpha)
+				v.Design = fmt.Sprintf("中間判定での%s p 値の上限は各比較で約%.6gでした。", sided, interimA)
 			}
 		default:
-			v.Design = fmt.Sprintf("各比較の両側 p 値の上限は、中間で約%.6g、本分析で約%.6gです。", p.Sequential.InterimAlpha, p.Sequential.FinalAlpha)
+			v.Design = fmt.Sprintf("各比較の%s p 値の上限は、中間で約%.6g、本分析で約%.6gです。", sided, interimA, finalA)
 		}
 		if p.Sequential.Method == methodCanonical {
 			v.Design += "中間時点の情報量を全体の半分と見込み、独立増分を仮定しています。"
+		} else if p.IsNonInferiority() {
+			v.Design += "中間判定の基準を厳しくし、すべての比較と判定時点で片側の有意水準の合計が2.5%以内になるように配分しています。"
 		} else {
 			v.Design += "中間判定の基準を厳しくし、すべての比較と判定時点で両側の有意水準の合計が5%以内になるように配分しています。"
 		}
 	} else {
 		v.Method = "旧計画の2回判定"
 		if st.Status != StatusLook1Done && st.Status != StatusComplete {
-			v.Design = fmt.Sprintf("各比較の両側 p 値の上限は各回約%.6gです。", .025/float64(p.Pairs()))
+			sided := "両側"
+			a := .025 / float64(p.Pairs())
+			if p.IsNonInferiority() {
+				sided = "片側"
+				a /= 2
+			}
+			v.Design = fmt.Sprintf("各比較の%s p 値の上限は各回約%.6gです。", sided, a)
 		}
 		v.Design += "中間では早期終了せず、本分析で判定する計画です。"
 	}

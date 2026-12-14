@@ -63,8 +63,9 @@ type Draft struct {
 	HistoricalTable TableName      `json:"historical_table"`
 	HistoricalEnd   time.Time      `json:"historical_end"`
 	ObservedTable   TableName      `json:"observed_table"`
-	TargetMDE       float64        `json:"target_mde"`
-	UseCUPED        bool           `json:"use_cuped,omitempty"`
+	TargetMDE            float64        `json:"target_mde"`
+	NonInferiorityMargin float64        `json:"non_inferiority_margin,omitempty"`
+	UseCUPED             bool           `json:"use_cuped,omitempty"`
 
 	SalesGuardrail *SalesGuardrail `json:"sales_guardrail,omitempty"`
 }
@@ -87,8 +88,9 @@ func (d Draft) Plan() Plan {
 		HistoricalTable: d.HistoricalTable,
 		HistoricalEnd:   d.HistoricalEnd,
 		ObservedTable:   d.ObservedTable,
-		TargetMDE:       d.TargetMDE,
-		UseCUPED:        d.UseCUPED,
+		TargetMDE:            d.TargetMDE,
+		NonInferiorityMargin: d.NonInferiorityMargin,
+		UseCUPED:             d.UseCUPED,
 		SalesGuardrail:  d.SalesGuardrail,
 		Sequential:      newSequentialDesign(d.ComparisonMode.Pairs(d.Groups)),
 	}
