@@ -2,6 +2,7 @@ import { useLocation, useNavigate, useParams } from "@solidjs/router";
 import { createMemo, createSignal, For, Loading, Show } from "solid-js";
 import { getHomeGroup } from "./assignment";
 import { categories, categoryName, findProduct, products, type Product, yen } from "./catalog";
+import { EmptyResults } from "./search-recovery";
 import { useShop } from "./shop";
 import { Breadcrumbs, EmptyState, Icon, ProductCard, ProductPhoto } from "./ui";
 
@@ -47,15 +48,20 @@ export function CatalogPage() {
   const query = () => params().get("q")?.trim() ?? "";
   const category = () => params().get("category") ?? "";
   const title = () => location.pathname === "/search" ? "検索結果" : categoryName(category());
+  const matches = createMemo(() => {
+    const words = query().normalize("NFKC").toLowerCase().split(/\s+/).filter(Boolean);
+    return products.filter((product) => {
+      const text = `${product.name} ${categoryName(product.category)} ${product.keywords}`.normalize("NFKC").toLowerCase();
+      return words.every((word) => text.includes(word));
+    });
+  });
   const filtered = createMemo(() => {
     const maxPrice = Number(params().get("max"));
     const inStock = params().get("stock") === "1";
-    const words = query().normalize("NFKC").toLowerCase().split(/\s+/).filter(Boolean);
-    const result = products.filter((product) => {
-      const text = `${product.name} ${categoryName(product.category)} ${product.keywords}`.normalize("NFKC").toLowerCase();
-      return (!category() || product.category === category()) && (!inStock || shop.inventory(product) > 0) &&
-        (!maxPrice || product.price <= maxPrice) && words.every((word) => text.includes(word));
-    });
+    const result = matches().filter((product) =>
+      (!category() || product.category === category()) && (!inStock || shop.inventory(product) > 0) &&
+      (!maxPrice || product.price <= maxPrice)
+    );
     const sort = params().get("sort");
     if (sort === "price-asc") result.sort((a, b) => a.price - b.price);
     if (sort === "price-desc") result.sort((a, b) => b.price - a.price);
@@ -88,7 +94,7 @@ export function CatalogPage() {
         </select></label>
       </div>
       <p class="results-count" aria-live="polite">{filtered().length}件の商品</p>
-      <Show when={filtered().length > 0} fallback={<EmptyState title="商品が見つかりませんでした" description="別のキーワードや絞り込み条件をお試しください。" action={{ href: "/products", label: "すべての商品を見る" }} />}>
+      <Show when={filtered().length > 0} fallback={<EmptyResults query={query()} matchCount={matches().length} />}>
         <div class="product-grid"><For each={filtered()}>{(product) => <ProductCard product={product} />}</For></div>
       </Show>
     </div>
