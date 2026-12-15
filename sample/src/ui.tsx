@@ -78,7 +78,7 @@ export function ProductPhoto(props: { product: Product; decorative?: boolean }) 
     role={props.decorative ? undefined : "img"} aria-label={props.decorative ? undefined : props.product.name} />;
 }
 
-export function ProductCard(props: { product: Product }) {
+export function ProductCard(props: { product: Product; children?: JSX.Element }) {
   const shop = useShop();
   return (
     <article class="product-card">
@@ -86,6 +86,7 @@ export function ProductCard(props: { product: Product }) {
         <ProductPhoto product={props.product} decorative />
         <h3>{props.product.name}</h3>
         <p>{yen(props.product.price)} <Show when={!shop.inventory(props.product)}><span class="out-of-stock">在庫なし</span></Show></p>
+        {props.children}
       </a>
     </article>
   );

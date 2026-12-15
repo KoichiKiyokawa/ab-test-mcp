@@ -1,6 +1,6 @@
 import { useLocation, useNavigate, useParams } from "@solidjs/router";
 import { createMemo, createSignal, For, Loading, Show } from "solid-js";
-import { getHomeGroup } from "./assignment";
+import { getGroup, getHomeGroup } from "./assignment";
 import { categories, categoryName, findProduct, products, type Product, yen } from "./catalog";
 import { useShop } from "./shop";
 import { Breadcrumbs, EmptyState, Icon, ProductCard, ProductPhoto } from "./ui";
@@ -61,6 +61,8 @@ export function CatalogPage() {
     if (sort === "price-desc") result.sort((a, b) => b.price - a.price);
     return result;
   });
+  const hasProducts = createMemo(() => filtered().length > 0);
+  const group = createMemo(() => hasProducts() ? getGroup("catalog-specs") : 0);
 
   function changeFilter(key: string, value: string) {
     const next = new URLSearchParams(location.search);
@@ -88,8 +90,16 @@ export function CatalogPage() {
         </select></label>
       </div>
       <p class="results-count" aria-live="polite">{filtered().length}件の商品</p>
-      <Show when={filtered().length > 0} fallback={<EmptyState title="商品が見つかりませんでした" description="別のキーワードや絞り込み条件をお試しください。" action={{ href: "/products", label: "すべての商品を見る" }} />}>
-        <div class="product-grid"><For each={filtered()}>{(product) => <ProductCard product={product} />}</For></div>
+      <Show when={hasProducts()} fallback={<EmptyState title="商品が見つかりませんでした" description="別のキーワードや絞り込み条件をお試しください。" action={{ href: "/products", label: "すべての商品を見る" }} />}>
+        <div class="product-grid">
+          <For each={filtered()}>{(product) => (
+            <ProductCard product={product}>
+              <Loading>
+                <Show when={group() === 1}><ProductSpecs product={product} /></Show>
+              </Loading>
+            </ProductCard>
+          )}</For>
+        </div>
       </Show>
     </div>
   );
@@ -140,9 +150,22 @@ function ProductDetail(props: { product: Product }) {
             <button class="button button-primary" type="button" disabled={!available()} onClick={addToCart}><Icon name="bag" />カートに入れる</button>
           </div>
           <p class="cart-notice" role="status">{notice()} <Show when={notice() || (shop.inventory(props.product) > 0 && !available())}><a href="/cart">カートを見る</a></Show></p>
-          <dl class="product-specs"><div><dt>素材</dt><dd>{props.product.material}</dd></div><div><dt>サイズ</dt><dd>{props.product.size}</dd></div></dl>
+          <ProductSpecs product={props.product} />
         </div>
       </div>
     </>
+  );
+}
+
+function ProductSpecs(props: { product: Product }) {
+  const material = () => props.product.material?.trim();
+  const size = () => props.product.size?.trim();
+  return (
+    <Show when={material() || size()}>
+      <dl class="product-specs">
+        <Show when={material()}><div><dt>素材</dt><dd>{material()}</dd></div></Show>
+        <Show when={size()}><div><dt>サイズ</dt><dd>{size()}</dd></div></Show>
+      </dl>
+    </Show>
   );
 }

@@ -110,6 +110,9 @@ input[type="checkbox"] { accent-color: var(--green); width: 17px; height: 17px; 
 .product-specs { border-top: 1px solid var(--line); margin-top: 16px; font-size: 13px; }
 .product-specs div, .receipt-meta div { display: grid; grid-template-columns: 95px 1fr; gap: 10px; padding-block: 10px; border-bottom: 1px solid var(--line); }
 .product-specs dt, .receipt-meta dt { color: var(--muted); }
+.product-card .product-specs { margin-top: 9px; padding-top: 5px; font-size: 12px; }
+.product-card .product-specs div { grid-template-columns: 3em minmax(0, 1fr); gap: 8px; padding-block: 3px; border: 0; }
+.product-card .product-specs dd { overflow-wrap: anywhere; text-wrap: pretty; }
 
 .purchase-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 350px); gap: clamp(24px, 5vw, 60px); align-items: start; }
 .cart-row { display: grid; grid-template-columns: 96px minmax(0, 1fr) auto; gap: 15px; align-items: start; padding: 16px 0; border-bottom: 1px solid var(--line); }
