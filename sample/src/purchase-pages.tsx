@@ -1,5 +1,6 @@
 import { useLocation, useNavigate } from "@solidjs/router";
-import { createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Loading, Show } from "solid-js";
+import { getGroup } from "./assignment";
 import { freeShippingAt, shippingFee, yen } from "./catalog";
 import { demoMember, paymentMethods, type Order, useShop } from "./shop";
 import { Breadcrumbs, EmptyState, Field, Icon, ProductPhoto } from "./ui";
@@ -84,7 +85,7 @@ export function CheckoutPage() {
           <form class="checkout-form" onSubmit={submit}>
             <section class="form-section">
               <h2>連絡先と配送先</h2>
-              <Show when={shop.activeMember()} fallback={<p>会員の方は <a class="text-link" href="/login?next=checkout">ログイン</a> できます。</p>}>
+              <Show when={shop.activeMember()} fallback={<p>会員の方は <a class="text-link" href="/login?next=checkout" state={JSON.stringify({ from: "checkout" })}>ログイン</a> できます。</p>}>
                 {(member) => <p>{member().name} 様として注文します。</p>}
               </Show>
               <Field label="メールアドレス" name="email" type="email" autocomplete="email" value={shop.activeMember()?.email} required />
@@ -184,14 +185,33 @@ export function AccountPage() {
 export function LoginPage() { return <AuthPage mode="login" />; }
 export function SignupPage() { return <AuthPage mode="signup" />; }
 
+function GuestCheckout() {
+  const group = createMemo(() => getGroup("guest-path"));
+  return (
+    <Loading>
+      <Show when={group() === 1}>
+        <section class="guest-checkout">
+          <h2>ログインせずに購入できます</h2>
+          <a class="button button-primary w-full" href="/checkout">ゲストとして購入手続きへ <Icon name="arrow" /></a>
+        </section>
+      </Show>
+    </Loading>
+  );
+}
+
 function AuthPage(props: { mode: "login" | "signup" }) {
   const shop = useShop();
   const navigate = useNavigate();
-  const location = useLocation();
+  const location = useLocation<{ from: string }>();
   const [error, setError] = createSignal("");
   const signup = () => props.mode === "signup";
   const title = () => signup() ? "会員登録" : "ログイン";
   const next = () => new URLSearchParams(location.search).get("next") === "checkout";
+
+  // Opening the checkout link in a new tab does not carry router state.
+  const referrer = document.referrer ? new URL(document.referrer) : null;
+  const fromCheckout = () => location.state?.from === "checkout" ||
+    (referrer?.origin === window.location.origin && referrer.pathname === "/checkout");
 
   function signInWithDemo() {
     if (shop.signIn(demoMember.email)) navigate(next() ? "/checkout" : "/account/orders", { replace: true });
@@ -214,6 +234,9 @@ function AuthPage(props: { mode: "login" | "signup" }) {
   return (
     <div class="page-shell content-page auth-page">
       <Breadcrumbs current={title()} /><h1>{title()}</h1>
+      <Show when={!signup() && next() && fromCheckout() && !shop.activeMember() && shop.cartCount() > 0}>
+        <GuestCheckout />
+      </Show>
       <form class="auth-form" onSubmit={submit}>
         <p>このブラウザ内だけで使えるデモアカウントです。架空の情報をご入力ください。</p>
         <Show when={signup()}><Field label="お名前" name="name" autocomplete="name" required /></Show>
