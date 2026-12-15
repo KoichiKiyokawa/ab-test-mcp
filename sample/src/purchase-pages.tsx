@@ -1,5 +1,6 @@
 import { useLocation, useNavigate } from "@solidjs/router";
 import { createSignal, For, Show } from "solid-js";
+import { getGroup } from "./assignment";
 import { freeShippingAt, shippingFee, yen } from "./catalog";
 import { demoMember, paymentMethods, type Order, useShop } from "./shop";
 import { Breadcrumbs, EmptyState, Field, Icon, ProductPhoto } from "./ui";
@@ -57,6 +58,24 @@ export function CartPage() {
 
 const demoDelivery = { recipient: "山田 花子", postal: "100-0000", address: "東京都千代田区丸の内 0-0-0（デモ）" };
 
+function PostalField() {
+  const [allowFullWidth, setAllowFullWidth] = createSignal(false);
+  void getGroup("postal-format").then((group) => setAllowFullWidth(group === 1));
+
+  return (
+    <div class="form-field">
+      <label for="checkout-postal">郵便番号</label>
+      <input id="checkout-postal" name="postal" autocomplete="postal-code" inputmode="numeric" required
+        placeholder={allowFullWidth() ? "１００－００００" : "100-0000"}
+        pattern={allowFullWidth() ? "[0-9０-９]{3}(?:-|－)?[0-9０-９]{4}" : "[0-9]{3}-?[0-9]{4}"}
+        aria-describedby={allowFullWidth() ? "postal-hint" : undefined} />
+      <Show when={allowFullWidth()}>
+        <p id="postal-hint" class="page-subtitle">全角・半角どちらも使えます。ハイフンは省略できます。</p>
+      </Show>
+    </div>
+  );
+}
+
 export function CheckoutPage() {
   const shop = useShop();
   const navigate = useNavigate();
@@ -94,7 +113,7 @@ export function CheckoutPage() {
               <Show when={savedAddress() && shop.activeMember()?.id === demoMember.id} fallback={
                 <>
                   <Field label="お名前" name="recipient" autocomplete="name" required />
-                  <Field label="郵便番号" name="postal" autocomplete="postal-code" placeholder="100-0000" inputmode="numeric" pattern="[0-9]{3}-?[0-9]{4}" required />
+                  <PostalField />
                   <Field label="住所" name="address" autocomplete="street-address" required />
                 </>
               }>
