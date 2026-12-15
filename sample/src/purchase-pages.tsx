@@ -1,5 +1,6 @@
 import { useLocation, useNavigate } from "@solidjs/router";
-import { createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Loading, Show } from "solid-js";
+import { getGroup } from "./assignment";
 import { freeShippingAt, shippingFee, yen } from "./catalog";
 import { demoMember, paymentMethods, type Order, useShop } from "./shop";
 import { Breadcrumbs, EmptyState, Field, Icon, ProductPhoto } from "./ui";
@@ -57,6 +58,22 @@ export function CartPage() {
 
 const demoDelivery = { recipient: "山田 花子", postal: "100-0000", address: "東京都千代田区丸の内 0-0-0（デモ）" };
 
+function CheckoutTotal(props: { subtotal: number; shipping: number }) {
+  const group = createMemo(() => getGroup("checkout-total"));
+  return (
+    <Loading>
+      <Show when={group() === 1}>
+        <dl class="totals">
+          <div class="total-line flex-wrap items-center">
+            <dt>お支払い合計 <small>税込・{props.shipping ? "送料込み" : "送料無料"}</small></dt>
+            <dd>{yen(props.subtotal + props.shipping)}</dd>
+          </div>
+        </dl>
+      </Show>
+    </Loading>
+  );
+}
+
 export function CheckoutPage() {
   const shop = useShop();
   const navigate = useNavigate();
@@ -109,6 +126,7 @@ export function CheckoutPage() {
               <p class="page-subtitle">デモのため、請求や配送は行われません。架空の情報をご入力ください。</p>
             </section>
             <Show when={error()}><p class="form-error" role="alert">{error()}</p></Show>
+            <CheckoutTotal subtotal={shop.subtotal()} shipping={shippingFee(shop.subtotal())} />
             <button class="button button-primary" type="submit">注文を確定する <Icon name="arrow" /></button>
           </form>
           <aside class="order-summary" aria-label="注文の概要">
