@@ -1,8 +1,9 @@
 import { useLocation, useNavigate } from "@solidjs/router";
-import { createSignal, For, Show } from "solid-js";
-import { freeShippingAt, shippingFee, yen } from "./catalog";
+import { createMemo, createSignal, For, Loading, Show } from "solid-js";
+import { getGroup } from "./assignment";
+import { findProduct, freeShippingAt, shippingFee, yen } from "./catalog";
 import { demoMember, paymentMethods, type Order, useShop } from "./shop";
-import { Breadcrumbs, EmptyState, Field, Icon, ProductPhoto } from "./ui";
+import { Breadcrumbs, EmptyState, Field, Icon, ProductCard, ProductPhoto } from "./ui";
 
 function Totals(props: { subtotal: number; shipping: number }) {
   return (
@@ -161,9 +162,36 @@ export function CompletePage() {
   );
 }
 
+function ReorderProducts(props: { orders: Order[] }) {
+  const shop = useShop();
+  const group = createMemo(() => getGroup("order-again"));
+  const available = createMemo(() => {
+    const ids = new Set(props.orders.flatMap((order) => order.lines.map((line) => line.id)));
+    return [...ids].flatMap((id) => {
+      const product = findProduct(id);
+      return product && shop.inventory(product) > shop.quantityOf(id) ? [product] : [];
+    });
+  });
+
+  return (
+    <Loading>
+      <Show when={group() === 1 && available().length > 0}>
+        <section class="reorder-products" aria-labelledby="reorder-heading">
+          <h2 id="reorder-heading">もう一度購入する</h2>
+          <p class="page-subtitle">購入できる商品を現在の価格（税込）で表示しています。</p>
+          <div class="product-grid">
+            <For each={available()}>{(product) => <ProductCard product={product} />}</For>
+          </div>
+        </section>
+      </Show>
+    </Loading>
+  );
+}
+
 export function AccountPage() {
   const shop = useShop();
   const navigate = useNavigate();
+  const orders = createMemo(shop.accountOrders);
   return (
     <div class="page-shell content-page narrow-page">
       <Breadcrumbs current="注文履歴" /><h1>注文履歴</h1>
@@ -171,7 +199,8 @@ export function AccountPage() {
         {(member) => (
           <>
             <div class="account-heading"><p>{member().name} 様</p><button class="text-button" type="button" onClick={() => { shop.signOut(); navigate("/login"); }}>ログアウト</button></div>
-            <div class="orders-list"><For each={shop.accountOrders()} fallback={<EmptyState title="注文履歴はまだありません" action={{ href: "/products", label: "商品を見る" }} />}>
+            <Show when={orders().length > 0}><ReorderProducts orders={orders()} /></Show>
+            <div class="orders-list"><For each={orders()} fallback={<EmptyState title="注文履歴はまだありません" action={{ href: "/products", label: "商品を見る" }} />}>
               {(entry) => <section class="order-summary"><h2>{orderNumber(entry.id)}</h2><Receipt order={entry} /></section>}
             </For></div>
           </>

@@ -20,6 +20,12 @@ Void は `src/` の Solid SPA と `routes/` の API を同じ Cloudflare Worker 
 
 `pnpm db:migrate` はローカル D1 にテーブルを作ります。`pnpm db:demo` はトップページの実験設定がない場合にだけ、ランダムなソルトを持つデモ実験を作ります。
 
+### 注文履歴からの再購入を試す
+
+ローカルのデモ用に、マイグレーション後に `pnpm exec void db execute --file db/experiments/order-again.sql` を実行してください。`order-again` の設定がある場合は変更しません。
+
+会員として注文を確定し、「注文履歴を見る」を開くと割り付けを行います。現行版では従来の注文履歴を表示します。変更版では、本人が過去に注文し、今もカートに追加できる商品を「もう一度購入する」にまとめます。現在の価格を確認して商品詳細に進めます。過去の注文金額は変わりません。
+
 ## A/B 振り分け API
 
 トップページの商品ボタンは、`routes/api/assignment.ts` の `POST /api/assignment` が返す `group` に応じて文言を切り替えます。ログイン前後で同じ群を使うため、ブラウザに保存した訪問者 ID を `user_id` として送ります。API は TypeScript で実装し、リクエストを Valibot で検証します。
