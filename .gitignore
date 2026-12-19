@@ -4,7 +4,3 @@
 *.duckdb.wal
 .DS_Store
 gremlins.json
-.terraform/
-*.tfstate
-*.tfstate.*
-tfplan

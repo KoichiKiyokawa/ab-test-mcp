@@ -164,15 +164,13 @@ scripts/mutation-summary.sh gremlins.json
 
 テストが変異を検出できずに残った変異体（`LIVED`）は、その行の振る舞いを確かめるテストが不足していることを示します。CI では PR の変更行だけを調べ、テスト効力が 80% 未満ならチェックを失敗させます（調べる変異体がない PR は成功）。生き残った変異体は Job summary に表示します。毎週の全体実行は、リポジトリ全体のスコアと生き残った変異体を記録するだけで、失敗させません。
 
-### GitHub の設定（Terraform）
+### GitHub の設定
 
-main のルールセットは `infra/github/` の Terraform で管理しています。Terraform も mise で入ります。削除・強制 push の禁止と直線履歴に加え、PR 経由のマージ（squash のみ）と、CI の `test`・`mutation` の成功を必須にしています。
+main のルールセットは `.github/rulesets/main.json` で管理しています。中身は削除と強制 push の禁止、直線履歴の必須、PR 経由のマージ（squash のみ）、CI の `test`・`mutation` の成功の必須です。必須チェックは、GitHub Actions（`integration_id` 15368）が報告したものだけを認めます。
 
 ```sh
-export GITHUB_TOKEN=$(gh auth token)
-terraform -chdir=infra/github init
-terraform -chdir=infra/github plan
-terraform -chdir=infra/github apply
+scripts/github-ruleset.sh diff   # GitHub の設定とファイルの差分を表示（差分があれば終了コード 1）
+scripts/github-ruleset.sh apply  # ファイルの内容で置き換える（リポジトリの管理者権限が必要）
 ```
 
-state は手元にだけ置き、Git では管理しません。必須チェックにするワークフローは、`paths` で対象を絞らないでください。対象外の PR でチェックが報告されず、マージできなくなります。
+必須チェックにするワークフローは、`paths` で対象を絞らないでください。対象外の PR でチェックが報告されず、マージできなくなります。
