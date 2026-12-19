@@ -28,7 +28,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: jdx/mise-action@v5.6.0
+      - uses: jdx/mise-action@v5.6.2
 
       - name: Run Gremlins on changed lines
         run: gremlins unleash --diff "origin/${GITHUB_BASE_REF}" -o gremlins.json ./...
@@ -59,7 +59,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: jdx/mise-action@v5.6.0
+      - uses: jdx/mise-action@v5.6.2
 
       - name: Run Gremlins on all packages
         run: >-
