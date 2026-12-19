@@ -18,7 +18,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # PR では変更した行の変異体だけを調べ、テスト効力が 75% 未満なら失敗させます。
+  # PR では変更した行の変異体だけを調べ、テスト効力が基準に満たなければ失敗させます。
   mutation:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -41,7 +41,9 @@ jobs:
       # 変異体がある場合だけ判定します。
       - name: Check test efficacy
         env:
-          THRESHOLD: "75"
+          # 生き残る変異体を 5 件に 1 件まで許します。等価な変異体や、メッセージ文言のように
+          # テストする価値の低い行があるため、すべての検出は求めません。
+          THRESHOLD: "80"
         run: |
           jq -e --argjson t "$THRESHOLD" '
             (.mutants_killed + .mutants_lived) as $n
@@ -51,7 +53,8 @@ jobs:
             exit 1
           }
 
-  # 定期実行ではリポジトリ全体を調べ、導入時のスコアを下回ったら失敗させます。
+  # 定期実行ではリポジトリ全体のスコアと生き残った変異体を記録します。新しいコードは PR で基準を
+  # 満たすため、ここでは失敗させません。
   mutation-full:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -62,11 +65,7 @@ jobs:
       - uses: jdx/mise-action@v5.6.0
 
       - name: Run Gremlins on all packages
-        run: >-
-          gremlins unleash -o gremlins.json
-          --threshold-efficacy 75
-          --threshold-mcover 94
-          ./...
+        run: gremlins unleash -o gremlins.json ./...
 
       - name: Write job summary
         if: always() && hashFiles('gremlins.json') != ''

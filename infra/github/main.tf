@@ -12,13 +12,6 @@ locals {
   ]
 }
 
-# 手動で作成して無効のままだったルールセットを取り込みます。
-# state を失った場合も、この import により次の apply で再び取り込まれます。
-import {
-  to = github_repository_ruleset.main
-  id = "ab-test-mcp:29281789"
-}
-
 resource "github_repository_ruleset" "main" {
   name        = "pull request"
   repository  = local.repository
