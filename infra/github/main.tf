@@ -12,12 +12,6 @@ locals {
   ]
 }
 
-# state は手元にだけ置くため、state がなくても apply で GitHub 上のルールセットを取り込めるようにします。
-import {
-  to = github_repository_ruleset.main
-  id = "ab-test-mcp:29281789"
-}
-
 resource "github_repository_ruleset" "main" {
   name        = "pull request"
   repository  = local.repository

@@ -175,4 +175,4 @@ terraform -chdir=infra/github plan
 terraform -chdir=infra/github apply
 ```
 
-state は手元にだけ置き、Git では管理しません。失った場合も、`main.tf` の `import` ブロックにより次の `apply` で既存のルールセットを取り込み直します。必須チェックにするワークフローは、`paths` で対象を絞らないでください。対象外の PR でチェックが報告されず、マージできなくなります。
+state は手元にだけ置き、Git では管理しません。必須チェックにするワークフローは、`paths` で対象を絞らないでください。対象外の PR でチェックが報告されず、マージできなくなります。
