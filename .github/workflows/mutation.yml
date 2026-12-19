@@ -51,7 +51,7 @@ jobs:
             exit 1
           }
 
-  # 定期実行ではリポジトリ全体を調べ、導入時のスコアを下回ったら失敗させます。
+  # 定期実行ではリポジトリ全体を調べ、テスト効力 75% か変異体のカバー率 94% を下回ったら失敗させます。
   mutation-full:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest

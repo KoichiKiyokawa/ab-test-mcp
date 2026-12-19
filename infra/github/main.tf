@@ -12,8 +12,7 @@ locals {
   ]
 }
 
-# 手動で作成して無効のままだったルールセットを取り込みます。
-# state を失った場合も、この import により次の apply で再び取り込まれます。
+# state は手元にだけ置くため、state がなくても apply で GitHub 上のルールセットを取り込めるようにします。
 import {
   to = github_repository_ruleset.main
   id = "ab-test-mcp:29281789"
