@@ -2,22 +2,27 @@ package abflow
 
 import (
 	"crypto/sha256"
-	"encoding/hex"
+	"encoding/binary"
 	"fmt"
-	"strconv"
 )
 
 const Buckets = 10000
 
 // Bucket uses SHA-256 as a deterministic salted hash for randomization.
+// Like Statsig, it hashes an experiment-specific salt with the user ID and takes the result modulo 10000.
+// https://docs.statsig.com/sdks/how-evaluation-works
 // SHA-256 specification: NIST FIPS 180-4, https://csrc.nist.gov/pubs/fips/180-4/upd1/final
 // Hash-based experiment assignment: Kohavi et al. (2009),
 // https://doi.org/10.1007/s10618-008-0114-1
-// Truncating to 60 bits and taking modulo 10000 are project choices;
+// This implementation uses the first 60 bits of SHA-256;
 // uniform buckets are an approximation (2^60 is not divisible by 10000).
 func Bucket(salt string, id UserID) int {
-	h := sha256.Sum256([]byte(salt + ":" + string(id)))
-	v, _ := strconv.ParseUint(hex.EncodeToString(h[:])[:15], 16, 64)
+	return bucket([]byte(salt + ":" + string(id)))
+}
+
+func bucket(key []byte) int {
+	h := sha256.Sum256(key)
+	v := binary.BigEndian.Uint64(h[:8]) >> 4
 	return int(v % Buckets)
 }
 
@@ -26,17 +31,29 @@ func GroupWithSalt(salt string, id UserID, n int) GroupID {
 }
 
 func Group(salt Salt, stage AssignmentStage, id UserID, n int) (GroupID, error) {
+	return (Plan{Salt: salt, Groups: n}).Group(stage, id)
+}
+
+// Only plans registered before Seedfinder use a separate historical salt.
+func (p Plan) assignmentSalt(stage AssignmentStage) (string, error) {
+	if p.SeedFinder != nil && stage == StageAA {
+		stage = StageAB
+	}
+	return p.Salt.ForStage(stage)
+}
+
+func (p Plan) Group(stage AssignmentStage, id UserID) (GroupID, error) {
 	if !id.Valid() {
 		return 0, fmt.Errorf("empty user_id")
 	}
-	if n < 2 || n > Buckets {
+	if p.Groups < 2 || p.Groups > Buckets {
 		return 0, fmt.Errorf("groups must be 2..%d", Buckets)
 	}
-	s, err := salt.ForStage(stage)
+	s, err := p.assignmentSalt(stage)
 	if err != nil {
 		return 0, err
 	}
-	return GroupWithSalt(s, id, n), nil
+	return GroupWithSalt(s, id, p.Groups), nil
 }
 
 // GroupWeight counts integer buckets b satisfying floor(b*n/Buckets) == g.
@@ -49,7 +66,7 @@ func GroupWeight(g GroupID, n int) float64 {
 }
 
 func GroupSQL(p Plan, stage AssignmentStage) (string, error) {
-	salt, err := p.Salt.ForStage(stage)
+	salt, err := p.assignmentSalt(stage)
 	if err != nil {
 		return "", err
 	}

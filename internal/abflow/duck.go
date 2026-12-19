@@ -21,6 +21,7 @@ type Candidate struct {
 	Days                   DurationDays `json:"days"`
 	FirstDay               int          `json:"first_day"`
 	HistoricalN            int          `json:"historical_n"`
+	HistoricalEvents       *int         `json:"historical_events,omitempty"`
 	MinExpectedN           int          `json:"min_expected_n_per_group"`
 	Mean                   float64      `json:"historical_mean"`
 	SD                     float64      `json:"historical_sd"`
@@ -30,8 +31,27 @@ type Candidate struct {
 	DataSHA                string       `json:"data_sha256"`
 }
 
+// CheckDuration rejects impossible allocations. The A/A still checks each actual group.
+func (p Plan) CheckDuration(c Candidate) error {
+	if p.MetricType == MetricBinary {
+		if c.HistoricalEvents == nil {
+			return fmt.Errorf("事前データの発生人数を確認できません。")
+		}
+		events := *c.HistoricalEvents
+		required := minBinaryCount * p.Groups
+		if events < required || c.HistoricalN-events < required {
+			return fmt.Errorf("事前データは発生%d人、非発生%d人です。事前A/Aには各群でそれぞれ%d人以上、%d群の合計でそれぞれ%d人以上が必要です。", events, c.HistoricalN-events, minBinaryCount, p.Groups, required)
+		}
+	}
+	if c.MinExpectedN < p.MinN {
+		return fmt.Errorf("各群の見込み人数が%d人以上必要です。", p.MinN)
+	}
+	return nil
+}
+
 type Draft struct {
 	ID              ExperimentID   `json:"id"`
+	Goal            string         `json:"goal,omitempty"`
 	Metric          string         `json:"metric"`
 	Population      string         `json:"population"`
 	MetricType      MetricType     `json:"metric_type"`
@@ -43,13 +63,17 @@ type Draft struct {
 	HistoricalTable TableName      `json:"historical_table"`
 	HistoricalEnd   time.Time      `json:"historical_end"`
 	ObservedTable   TableName      `json:"observed_table"`
-	TargetMDE       float64        `json:"target_mde"`
-	UseCUPED        bool           `json:"use_cuped,omitempty"`
+	TargetMDE            float64        `json:"target_mde"`
+	NonInferiorityMargin float64        `json:"non_inferiority_margin,omitempty"`
+	UseCUPED             bool           `json:"use_cuped,omitempty"`
+
+	SalesGuardrail *SalesGuardrail `json:"sales_guardrail,omitempty"`
 }
 
 func (d Draft) Plan() Plan {
 	return Plan{
 		ID:              d.ID,
+		Goal:            d.Goal,
 		Metric:          d.Metric,
 		Population:      d.Population,
 		MetricType:      d.MetricType,
@@ -64,8 +88,11 @@ func (d Draft) Plan() Plan {
 		HistoricalTable: d.HistoricalTable,
 		HistoricalEnd:   d.HistoricalEnd,
 		ObservedTable:   d.ObservedTable,
-		TargetMDE:       d.TargetMDE,
-		UseCUPED:        d.UseCUPED,
+		TargetMDE:            d.TargetMDE,
+		NonInferiorityMargin: d.NonInferiorityMargin,
+		UseCUPED:             d.UseCUPED,
+		SalesGuardrail:       d.SalesGuardrail,
+		Sequential:           newSequentialDesignFor(d.ComparisonMode.Pairs(d.Groups), d.NonInferiorityMargin > 0),
 	}
 }
 
@@ -100,9 +127,14 @@ func DuckQuery(database, sql string) ([]byte, error) {
 	if err := validateDB(database); err != nil {
 		return nil, err
 	}
+	return runDuck(database, sql, "-readonly")
+}
+
+func runDuck(database, sql string, options ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "duckdb", "-batch", "-bail", "-readonly", "-csv", "-header", "-init", os.DevNull, database, "-c", sql)
+	args := append([]string{"-batch", "-bail", "-csv", "-header", "-init", os.DevNull}, options...)
+	cmd := exec.CommandContext(ctx, "duckdb", append(args, database, "-c", sql)...)
 	out := limitedBuffer{limit: 512 << 20}
 	errs := limitedBuffer{limit: 1 << 20}
 	cmd.Stdout = &out
@@ -125,7 +157,12 @@ func SnapshotSQL(p Plan, stage SnapshotStage, days int) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	fields := "CAST(user_id AS VARCHAR) AS user_id, CAST(metric AS DOUBLE) AS metric"
+	metric := "CAST(metric AS DOUBLE)"
+	if stage.IsHistorical() && p.MetricType == MetricBinary {
+		// Validate failed conversions as NULL without echoing the value in a DuckDB error.
+		metric = "TRY_CAST(metric AS DOUBLE)"
+	}
+	fields := "CAST(user_id AS VARCHAR) AS user_id, " + metric + " AS metric"
 	if p.UseCUPED {
 		fields += ", CAST(pre_metric AS DOUBLE) AS pre_metric"
 	}
@@ -135,6 +172,9 @@ func SnapshotSQL(p Plan, stage SnapshotStage, days int) (string, error) {
 			return "", err
 		}
 		fields += ", actual_group, " + g + " AS expected_group"
+		if p.DailyValuesRequired {
+			fields += ", to_json(daily_values) AS daily_values"
+		}
 	}
 	cut := p.Start.Add(time.Duration(days) * 24 * time.Hour)
 	if stage.IsHistorical() {
@@ -181,7 +221,10 @@ func historicalMoments(b []byte, metricType MetricType, useCUPED bool) (stats.Bi
 		}
 		seen[uid] = true
 		y, err := strconv.ParseFloat(v[1], 64)
-		if err != nil || !stats.Finite(y) || (metricType == MetricBinary && y != 0 && y != 1) {
+		if metricType == MetricBinary && (err != nil || (y != 0 && y != 1)) {
+			return m, fmt.Errorf("割合を測るには、metric 列に 0 または 1 が必要です。条件を満たしたユーザーには 1、それ以外のユーザーには 0 を記録してください。")
+		}
+		if err != nil || !stats.Finite(y) {
 			return m, fmt.Errorf("invalid historical metric")
 		}
 		var x float64
@@ -193,7 +236,8 @@ func historicalMoments(b []byte, metricType MetricType, useCUPED bool) (stats.Bi
 		}
 		m.Add(y, x)
 	}
-	if m.N < 2 || !stats.Finite(m.VarianceY()) || m.VarianceY() <= 0 {
+	// A constant binary snapshot is an unavailable duration, not a reason to discard the others.
+	if metricType != MetricBinary && (m.N < 2 || !stats.Finite(m.VarianceY()) || m.VarianceY() <= 0) {
 		return m, fmt.Errorf("historical variance must be positive")
 	}
 	return m, nil
@@ -201,13 +245,13 @@ func historicalMoments(b []byte, metricType MetricType, useCUPED bool) (stats.Bi
 
 func (s Store) Candidates(d Draft) ([]Candidate, error) {
 	p := d.Plan()
-	if err := p.Validate(); err != nil {
+	if err := p.validateDesign(); err != nil {
 		return nil, err
 	}
 	if p.HistoricalEnd.After(s.NowUTC()) {
 		return nil, fmt.Errorf("historical_end is in the future")
 	}
-	if !p.Start.After(s.NowUTC()) {
+	if !p.Start.IsZero() && !p.Start.After(s.NowUTC()) {
 		return nil, fmt.Errorf("start must be in the future")
 	}
 	cs := []Candidate{}
@@ -222,7 +266,7 @@ func (s Store) Candidates(d Draft) ([]Candidate, error) {
 		}
 		m, err := historicalMoments(b, p.MetricType, p.UseCUPED)
 		if err != nil {
-			return nil, fmt.Errorf("day %d: %w", days, err)
+			return nil, fmt.Errorf("事前データ「%s」（%d日分）\n%w", p.HistoricalTable, days, err)
 		}
 		// Conservative worst pair: two smallest bucket allocations.
 		w1, w2 := 1.0, 1.0
@@ -236,6 +280,22 @@ func (s Store) Candidates(d Draft) ([]Candidate, error) {
 			}
 		}
 		n1, n2 := math.Floor(float64(m.N)*w1), math.Floor(float64(m.N)*w2)
+		c := Candidate{
+			Days:         days,
+			FirstDay:     days.Look1Days(),
+			HistoricalN:  m.N,
+			MinExpectedN: int(n1),
+			Mean:         m.MeanY,
+			DataSHA:      Digest(b),
+		}
+		if p.MetricType == MetricBinary {
+			events := m.Ones
+			c.HistoricalEvents = &events
+			if p.CheckDuration(c) != nil {
+				cs = append(cs, c)
+				continue
+			}
+		}
 		if n1 < 2 {
 			return nil, fmt.Errorf("day %d: projected group size below 2", days)
 		}
@@ -251,27 +311,22 @@ func (s Store) Candidates(d Draft) ([]Candidate, error) {
 			cupedPct = &pct
 		}
 		// MDE = (z_(1-alpha/2) + z_(1-beta))*sigma*sqrt(1/n1+1/n2).
+		// For one-sided non-inferiority at final alpha, z_(1-alpha) = sqrt(2)*erfcinv(2*alpha).
 		// Two independent means, common variance, normal approximation:
 		// https://doi.org/10.1111/1475-5890.70005
 		// Normal quantile via erfc inverse: https://dlmf.nist.gov/7.1
-		// alpha = 0.025/P follows the two-look Bonferroni allocation in Analyze.
-		// Historical final-duration N and variance are planning estimates, not a
-		// guarantee of 80% power at the interim look or across the entire experiment.
-		// Two-sided normal approximation at each look, 80% marginal power; no independence assumption between looks.
-		z := math.Sqrt2 * math.Erfcinv(.025/float64(p.Pairs()))
+		// Approximate 80% marginal power at the planned final boundary.
+		// This does not estimate the probability of stopping at either look.
+		alphaForZ := p.Sequential.FinalAlpha
+		if p.IsNonInferiority() {
+			alphaForZ = 2 * p.Sequential.FinalAlpha
+		}
+		z := math.Sqrt2 * math.Erfcinv(alphaForZ)
 		zp := math.Sqrt2 * math.Erfcinv(.4)
 		mde := (z + zp) * math.Sqrt(varForMDE*(1/n1+1/n2))
-		c := Candidate{
-			Days:                   days,
-			FirstDay:               days.Look1Days(),
-			HistoricalN:            m.N,
-			MinExpectedN:           int(n1),
-			Mean:                   m.MeanY,
-			SD:                     math.Sqrt(varForMDE),
-			MDE:                    mde,
-			CUPEDVarianceReduction: cupedPct,
-			DataSHA:                Digest(b),
-		}
+		c.SD = math.Sqrt(varForMDE)
+		c.MDE = mde
+		c.CUPEDVarianceReduction = cupedPct
 		if m.MeanY != 0 {
 			rel := 100 * mde / math.Abs(m.MeanY)
 			if stats.Finite(rel) {
@@ -287,44 +342,47 @@ func (s Store) Candidates(d Draft) ([]Candidate, error) {
 }
 
 func (s Store) RegisterDraft(d Draft, cs []Candidate, days DurationDays, confirm bool) (State, error) {
+	return s.registerDraft(d, cs, days, confirm, nil)
+}
+
+func (s Store) registerDraft(d Draft, cs []Candidate, days DurationDays, confirm bool, prepare func(Plan) error) (State, error) {
 	if !confirm {
 		return State{}, fmt.Errorf("plan not confirmed")
 	}
 	p := d.Plan()
 	for _, c := range cs {
 		if c.Days == days {
-			if c.MinExpectedN < 30 {
-				return State{}, fmt.Errorf("projected final group size below 30")
-			}
 			p.Look1Days = c.FirstDay
 			p.Look2Days = c.Days
 			p.Candidates = cs
 			p.HistoricalSHA = c.DataSHA
-			return s.Register(p)
+			return s.register(p, prepare)
 		}
 	}
 	return State{}, fmt.Errorf("select 7, 14 or 21 days")
 }
 
 func (s Store) RunDuck(id ExperimentID, stage AnalysisStage, cut time.Time) (Report, error) {
-	st, err := s.Load(id)
+	return s.run(id, stage, cut, s.readSnapshot)
+}
+
+func (s Store) readSnapshot(p Plan, stage AnalysisStage) ([]byte, error) {
+	q, err := SnapshotSQL(p, stage.SnapshotStage(), p.snapshotDays(stage))
 	if err != nil {
-		return Report{}, err
+		return nil, err
 	}
-	days := int(st.Plan.Look2Days)
-	if stage == AnalysisLook1 {
-		days = st.Plan.Look1Days
-	}
-	q, err := SnapshotSQL(st.Plan, stage.SnapshotStage(), days)
+	b, err := s.query(p.Database, q)
 	if err != nil {
-		return Report{}, err
+		// Later lines can quote the SQL, including daily_values, even if
+		// another column caused the failure.
+		message, _, _ := strings.Cut(err.Error(), "\n")
+		if p.DailyValuesRequired && !stage.IsHistorical() && strings.Contains(message, "daily_values") {
+			return nil, missingDailyValues(p, stage)
+		}
+		return nil, err
 	}
-	b, err := s.query(st.Plan.Database, q)
-	if err != nil {
-		return Report{}, err
+	if stage == AnalysisAA && Digest(b) != p.HistoricalSHA {
+		return nil, fmt.Errorf("historical snapshot changed since planning")
 	}
-	if stage == AnalysisAA && Digest(b) != st.Plan.HistoricalSHA {
-		return Report{}, fmt.Errorf("historical snapshot changed since planning")
-	}
-	return s.Run(id, stage, cut, b)
+	return b, nil
 }

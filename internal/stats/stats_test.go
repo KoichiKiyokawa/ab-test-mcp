@@ -238,3 +238,136 @@ func TestCUPEDEdgeCases(t *testing.T) {
 		t.Fatal("expected error for nonfinite moments")
 	}
 }
+
+func TestTOneSidedP(t *testing.T) {
+	p0, err := TOneSidedP(0, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeTo(t, p0, 0.5)
+
+	p2, err := TP(2.0, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pPos, err := TOneSidedP(2.0, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeTo(t, pPos, p2/2)
+
+	pNeg, err := TOneSidedP(-2.0, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeTo(t, pNeg, 1-p2/2)
+
+	if pInf, err := TOneSidedP(math.Inf(1), 50); err != nil || pInf != 0 {
+		t.Fatalf("+Inf: %v %v", pInf, err)
+	}
+	if pNInf, err := TOneSidedP(math.Inf(-1), 50); err != nil || pNInf != 1 {
+		t.Fatalf("-Inf: %v %v", pNInf, err)
+	}
+	if _, err := TOneSidedP(math.NaN(), 50); err == nil {
+		t.Fatal("expected error for NaN t")
+	}
+	if _, err := TOneSidedP(1.0, 0); err == nil {
+		t.Fatal("expected error for non-positive df")
+	}
+}
+
+func TestWelchNonInferiority(t *testing.T) {
+	makeGroup := func(shift float64) Moments {
+		var m Moments
+		for i := range 200 {
+			m.Add(float64(i%5) + shift)
+		}
+		return m
+	}
+	// Higher is better: identical means with margin 0.5 -> clearly non-inferior.
+	a := makeGroup(0)
+	bSame := makeGroup(0)
+	res, err := WelchNonInferiority(a, bSame, 0.5, true, 0.025)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Significant || res.P > 0.025 || res.Lower <= -0.5 {
+		t.Fatalf("expected non-inferior (higher): %+v", res)
+	}
+
+	// Higher is better: b is worse by exact margin (-0.5) -> p should be 0.5, not significant.
+	bAtMargin := makeGroup(-0.5)
+	res, err = WelchNonInferiority(a, bAtMargin, 0.5, true, 0.025)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeTo(t, res.P, 0.5)
+	if res.Significant || res.Lower >= -0.5 {
+		t.Fatalf("expected not non-inferior at boundary: %+v", res)
+	}
+
+	// Lower is better: identical means with margin 0.5 -> clearly non-inferior, Upper < 0.5.
+	res, err = WelchNonInferiority(a, bSame, 0.5, false, 0.025)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Significant || res.P > 0.025 || res.Upper >= 0.5 {
+		t.Fatalf("expected non-inferior (lower): %+v", res)
+	}
+
+	// Lower is better: b is worse by exact margin (+0.5) -> p should be 0.5, not significant.
+	bWorseLower := makeGroup(0.5)
+	res, err = WelchNonInferiority(a, bWorseLower, 0.5, false, 0.025)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeTo(t, res.P, 0.5)
+	if res.Significant || res.Upper <= 0.5 {
+		t.Fatalf("expected not non-inferior at boundary (lower): %+v", res)
+	}
+
+	// Confidence interval width matches two-sided (1 - 2*alpha) Welch interval.
+	twoSided, err := Welch(a, bSame, 0.05)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ni, err := WelchNonInferiority(a, bSame, 0.5, true, 0.025)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeTo(t, ni.Lower, twoSided.Lower)
+	closeTo(t, ni.Upper, twoSided.Upper)
+
+	// Invalid arguments.
+	for _, tc := range []struct {
+		margin, alpha float64
+	}{
+		{0, 0.025},
+		{-0.1, 0.025},
+		{math.NaN(), 0.025},
+		{0.5, 0},
+		{0.5, 0.5},
+		{0.5, 0.6},
+		{0.5, math.NaN()},
+	} {
+		if _, err := WelchNonInferiority(a, bSame, tc.margin, true, tc.alpha); err == nil {
+			t.Fatalf("expected error for margin=%v alpha=%v", tc.margin, tc.alpha)
+		}
+	}
+}
+
+func TestWeightedBonferroniOneSided(t *testing.T) {
+	for _, pairs := range []int{1, 2, 5} {
+		interim, final, err := WeightedBonferroniOneSided(pairs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		closeTo(t, interim+final, 0.05/float64(pairs))
+		z1 := math.Sqrt2 * math.Erfcinv(2*interim)
+		z2 := math.Sqrt2 * math.Erfcinv(2*final)
+		closeTo(t, z1/z2, math.Sqrt2)
+	}
+	if _, _, err := WeightedBonferroniOneSided(0); err == nil {
+		t.Fatal("expected error for non-positive pairs")
+	}
+}

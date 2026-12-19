@@ -1,0 +1,4 @@
+interface:
+  display_name: "abflow メンバー役による改善"
+  short_description: "職種や経験の異なるメンバー役が模擬実験で abflow の課題を見つけ、修正を確かめます"
+  default_prompt: "$abflow-member-simulation を使って、職種の異なるメンバー役が sample/ で合成データの実験を行い、見つけた課題を修正して次の実験で確認してください。"

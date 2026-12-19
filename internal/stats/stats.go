@@ -322,6 +322,27 @@ func TP(t, df float64) (float64, error) {
 	return betaI(df/2, .5, df/(df+t*t))
 }
 
+// TOneSidedP computes the upper-tail one-sided Student's t p-value P(T_df >= t).
+func TOneSidedP(t, df float64) (float64, error) {
+	if math.IsNaN(t) || !Finite(df) || df <= 0 {
+		return 0, fmt.Errorf("invalid Student t arguments")
+	}
+	if math.IsInf(t, 1) {
+		return 0, nil
+	}
+	if math.IsInf(t, -1) {
+		return 1, nil
+	}
+	p2, err := TP(t, df)
+	if err != nil {
+		return 0, err
+	}
+	if t >= 0 {
+		return Clamp(p2 / 2), nil
+	}
+	return Clamp(1 - p2/2), nil
+}
+
 // TCrit computes the two-sided Student's t critical value at significance level alpha.
 // Invert the two-sided tail probability by bracketing and bisection.
 // The target quantile is t_(1-alpha/2, df):
@@ -364,39 +385,103 @@ type WelchResult struct {
 	Significant bool
 }
 
-// Welch tests independent group means using the unequal-variance standard error
+// WelchStatistic includes the two-sided p value without inverting the t
+// distribution for a confidence interval on every candidate assignment.
+type WelchStatistic struct {
+	Difference, SE, DF, T, P float64
+}
+
+// WelchTest tests independent group means using the unequal-variance standard error
 // and Welch-Satterthwaite degrees of freedom. For binary or other nonnormal
 // metrics this relies on a large-sample approximation.
 // Test: https://itl.nist.gov/div898/handbook/eda/section3/eda353.htm
-// Confidence interval: https://itl.nist.gov/div898/software/dataplot/refman1/auxillar/diffmean.htm
-func Welch(a, b Moments, alpha float64) (WelchResult, error) {
+func WelchTest(a, b Moments) (WelchStatistic, error) {
 	x, y := a.Variance()/float64(a.N), b.Variance()/float64(b.N)
 	v := x + y
 	d := b.Mean - a.Mean
 	if v <= 0 || !Finite(v) || !Finite(d) {
-		return WelchResult{}, fmt.Errorf("zero or nonfinite standard error")
+		return WelchStatistic{}, fmt.Errorf("zero or nonfinite standard error")
 	}
 	df := v * v / (x*x/float64(a.N-1) + y*y/float64(b.N-1))
 	if !Finite(df) || df <= 0 {
-		return WelchResult{}, fmt.Errorf("invalid Welch df")
+		return WelchStatistic{}, fmt.Errorf("invalid Welch df")
 	}
 	se := math.Sqrt(v)
-	p, e := TP(d/se, df)
+	t := d / se
+	p, e := TP(t, df)
+	if e != nil {
+		return WelchStatistic{}, e
+	}
+	return WelchStatistic{Difference: d, SE: se, DF: df, T: t, P: p}, nil
+}
+
+// Welch adds the confidence interval and threshold decision.
+// https://itl.nist.gov/div898/software/dataplot/refman1/auxillar/diffmean.htm
+func Welch(a, b Moments, alpha float64) (WelchResult, error) {
+	w, e := WelchTest(a, b)
 	if e != nil {
 		return WelchResult{}, e
 	}
-	c, e := TCrit(alpha, df)
+	c, e := TCrit(alpha, w.DF)
 	if e != nil {
 		return WelchResult{}, e
 	}
 	r := WelchResult{
-		Difference:  d,
+		Difference:  w.Difference,
+		P:           w.P,
+		Lower:       w.Difference - c*w.SE,
+		Upper:       w.Difference + c*w.SE,
+		Significant: w.P <= alpha,
+	}
+	if !Finite(r.Lower) || !Finite(r.Upper) || !Finite(w.P) {
+		return WelchResult{}, fmt.Errorf("nonfinite result")
+	}
+	return r, nil
+}
+
+// WelchNonInferiority performs a one-sided Welch non-inferiority test of group b
+// against control group a with positive non-inferiority margin and one-sided
+// significance level alpha (< 0.5).
+//
+// When higherIsBetter is true, H0: (mean_b - mean_a) <= -margin vs H1: > -margin.
+// When higherIsBetter is false, H0: (mean_b - mean_a) >= margin vs H1: < margin.
+// The returned Lower and Upper form the corresponding two-sided (1 - 2*alpha)
+// confidence interval so that rejecting H0 at one-sided alpha aligns with the
+// confidence bound excluding the margin.
+// FDA (2016) Non-Inferiority Clinical Trials to Establish Effectiveness:
+// https://www.fda.gov/regulatory-information/search-fda-guidance-documents/non-inferiority-clinical-trials
+func WelchNonInferiority(a, b Moments, margin float64, higherIsBetter bool, alpha float64) (WelchResult, error) {
+	if !Finite(margin) || margin <= 0 {
+		return WelchResult{}, fmt.Errorf("non-inferiority margin must be positive")
+	}
+	if !Finite(alpha) || alpha <= 0 || alpha >= 0.5 {
+		return WelchResult{}, fmt.Errorf("one-sided alpha must be in (0, 0.5)")
+	}
+	w, err := WelchTest(a, b)
+	if err != nil {
+		return WelchResult{}, err
+	}
+	aligned := w.Difference
+	if !higherIsBetter {
+		aligned = -aligned
+	}
+	tNI := (aligned + margin) / w.SE
+	p, err := TOneSidedP(tNI, w.DF)
+	if err != nil {
+		return WelchResult{}, err
+	}
+	c, err := TCrit(2*alpha, w.DF)
+	if err != nil {
+		return WelchResult{}, err
+	}
+	r := WelchResult{
+		Difference:  w.Difference,
 		P:           p,
-		Lower:       d - c*se,
-		Upper:       d + c*se,
+		Lower:       w.Difference - c*w.SE,
+		Upper:       w.Difference + c*w.SE,
 		Significant: p <= alpha,
 	}
-	if !Finite(r.Lower) || !Finite(r.Upper) || !Finite(p) {
+	if !Finite(r.Lower) || !Finite(r.Upper) || !Finite(r.P) {
 		return WelchResult{}, fmt.Errorf("nonfinite result")
 	}
 	return r, nil

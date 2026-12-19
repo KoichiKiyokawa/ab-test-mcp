@@ -17,17 +17,19 @@ type ToolName string
 
 const (
 	ToolRegister ToolName = "ab_register"
+	ToolKPIAdd   ToolName = "ab_kpi_add"
 	ToolNext     ToolName = "ab_next"
 	ToolStatus   ToolName = "ab_status"
+	ToolReport   ToolName = "ab_report"
 	ToolSQL      ToolName = "ab_sql"
 )
 
 type PendingKind string
 
 const (
-	PendingRegister    PendingKind = "register"
-	PendingConfirmPlan PendingKind = "confirm_plan"
-	PendingConfirmRun  PendingKind = "confirm_run"
+	PendingRegister   PendingKind = "register"
+	PendingConfirmKPI PendingKind = "confirm_kpi"
+	PendingConfirmRun PendingKind = "confirm_run"
 )
 
 type ElicitationAction string
@@ -55,14 +57,14 @@ type RPC struct {
 }
 
 type pendingCall struct {
-	clientID   json.RawMessage
-	serverID   string
-	Kind       PendingKind
-	Experiment abflow.ExperimentID
-	Stage      abflow.AnalysisStage
-	Cut        time.Time
-	Draft      abflow.Draft
-	Candidates []abflow.Candidate
+	clientID     json.RawMessage
+	serverID     string
+	Kind         PendingKind
+	Experiment   abflow.ExperimentID
+	Stage        abflow.AnalysisStage
+	Cut          time.Time
+	Registration registration
+	KPI          abflow.KPI
 }
 
 func schema(props obj, required ...string) obj {
@@ -80,10 +82,6 @@ func formSchema(props obj, required ...string) obj {
 
 func str(title string) obj { return obj{"type": "string", "title": title} }
 
-func integer(title string, min, max int) obj {
-	return obj{"type": "integer", "title": title, "minimum": min, "maximum": max}
-}
-
 func en(title string, values ...string) obj {
 	return obj{"type": "string", "title": title, "enum": values}
 }
@@ -94,57 +92,18 @@ func tool(name ToolName, desc string, s obj) obj {
 
 func toolsList() []obj {
 	return []obj{
-		tool(ToolRegister, "Register an immutable experiment plan before experiment start. The server requests the plan directly from the user. No AI-authored plan arguments.", schema(obj{})),
-		tool(ToolNext, "Run exactly the next permissible stage (historical A/A, look1, or look2). The server requests confirmation directly from the user, then queries the registered DuckDB table.", schema(obj{"id": str("Experiment ID")}, "id")),
+		tool(ToolRegister, "Register an experiment through Japanese forms. Pass sample=true when requested, or relay goal, metric, database and non_inferiority only if the user already stated them. The user confirms the final plan.", registerSchema()),
+		tool(ToolKPIAdd, "Add a reusable team KPI. For 「KPIを足す」 without details, ask in chat what the user wants to measure, e.g. 「何を測りたいですか？ たとえば『返品したユーザーの割合を減らしたい』です」. Once described, prepare the draft from the conversation and pass it to this tool. Ask one plain-language question in chat if the meaning or desired direction is unclear. The user confirms the proposed KPI once in Japanese.", kpiDraftSchema()),
+		tool(ToolNext, "Run one allowed stage after the user confirms the data. Run look2 only if look1 returned CONTINUE. COMPLETE at either look is terminal. Review saved results using ab_status.", schema(obj{"id": str("Experiment ID")}, "id")),
 		tool(ToolStatus, "Return the persisted experiment plan and completed reports; never calculates a new test.", schema(obj{"id": str("Experiment ID")}, "id")),
+		tool(ToolReport, "Write a local HTML summary of the saved plan and any results at any stage. Returns the file path without rerunning tests or sending data externally. For two groups, optionally provide both local PNG or JPEG paths to embed A and B examples.", schema(obj{
+			"id":        str("Experiment ID"),
+			"image_a":   str("Absolute local path to the A image (current version)"),
+			"image_b":   str("Absolute local path to the B image (changed version)"),
+			"synthetic": obj{"type": "boolean", "description": "Set true only for known synthetic data. Built-in samples are labeled automatically."},
+		}, "id")),
 		tool(ToolSQL, "Generate deterministic DuckDB assignment SQL for a prepared per-user table. No SQL execution.", schema(obj{"id": str("Experiment ID"), "table": str("Source table"), "stage": en("Stage", string(abflow.StageAA), string(abflow.StageAB))}, "id", "table", "stage")),
 	}
-}
-
-func planForm() obj {
-	return formSchema(obj{
-		"id":               str("実験ID"),
-		"metric":           str("主要指標名・ユーザー単位の定義"),
-		"population":       str("母集団・集計条件・除外条件"),
-		"metric_type":      en("指標型", string(abflow.MetricMean), string(abflow.MetricBinary)),
-		"direction":        en("改善方向", string(abflow.DirectionHigher), string(abflow.DirectionLower)),
-		"groups":           integer("群数 (0が対照群)", 2, abflow.Buckets),
-		"start":            str("実験開始日時 RFC3339 (例 2027-01-01T00:00:00+09:00)"),
-		"comparison_mode":  en("比較対象", string(abflow.CompareControl), string(abflow.CompareAll)),
-		"database":         str("DuckDBファイルの絶対パス"),
-		"historical_table": str("事前データテーブル名"),
-		"historical_end":   str("事前データの集計終了日時 RFC3339"),
-		"observed_table":   str("実験データテーブル名"),
-		"target_mde":       obj{"type": "number", "title": "検出したい最小効果の絶対値 (率0.01は1ポイント)", "minimum": 0},
-		"use_cuped":        obj{"type": "boolean", "title": "CUPEDを使う（事前共変量 pre_metric 列が必要）", "default": false},
-	}, "id", "metric", "population", "metric_type", "direction", "groups", "start", "comparison_mode", "database", "historical_table", "historical_end", "observed_table", "target_mde")
-}
-
-func candidateMessage(d abflow.Draft, cs []abflow.Candidate) string {
-	cupedNote := ""
-	if d.UseCUPED {
-		cupedNote = " / CUPED: 有効"
-	}
-	msg := fmt.Sprintf("指標: %s / 母集団: %s / 目標MDE: %.6g%s。過去のユーザー数・分散から予測。全体α=0.05、各判定0.025を比較数で割る。最終判定の検出力80%%の近似値。\n", d.Metric, d.Population, d.TargetMDE, cupedNote)
-	for _, c := range cs {
-		fit := "目標未達"
-		if c.MDE <= d.TargetMDE {
-			fit = "目標達成見込み"
-		}
-		if c.MinExpectedN < 30 {
-			fit = "選択不可（最小群30人未満）"
-		}
-		rel := ""
-		if c.Relative != nil {
-			rel = fmt.Sprintf(" (相対 %.3g%%)", *c.Relative)
-		}
-		vr := ""
-		if c.CUPEDVarianceReduction != nil {
-			vr = fmt.Sprintf("、CUPED分散削減=%.1f%%", *c.CUPEDVarianceReduction)
-		}
-		msg += fmt.Sprintf("%d日: 判定%d/%d日、N=%d、最小群N=%d、MDE=%.6g%s%s、%s\n", c.Days, c.FirstDay, c.Days, c.HistoricalN, c.MinExpectedN, c.MDE, rel, vr, fit)
-	}
-	return msg + "期間を選択し、計画を固定することに同意してください。途中判定は採用確定せず、最終判定で判断します。"
 }
 
 func strict(b []byte, v any) error {
@@ -200,6 +159,12 @@ func Serve(s abflow.Store, in io.Reader, out io.Writer) error {
 	form := false
 	seq := 0
 	var pending *pendingCall
+	sendForm := func(p *pendingCall, request obj) error {
+		seq++
+		p.serverID = fmt.Sprintf("abflow-elicitation-%d", seq)
+		pending = p
+		return send(obj{"id": p.serverID, "method": "elicitation/create", "params": request})
+	}
 	for scanner.Scan() {
 		var q RPC
 		if err := json.Unmarshal(scanner.Bytes(), &q); err != nil {
@@ -232,52 +197,23 @@ func Serve(s abflow.Store, in io.Reader, out io.Writer) error {
 			var v any
 			var err error
 			if len(q.Error) > 0 {
-				err = fmt.Errorf("elicitation error; no changes made")
+				err = fmt.Errorf("確認フォームを読み取れなかったため、処理を取り消しました")
 			} else if err = strict(q.Result, &response); err == nil {
 				if response.Action != ActionAccept {
-					err = fmt.Errorf("user declined or cancelled; no changes made")
+					err = fmt.Errorf("フォームが取り消されたため、変更はありません")
 				} else {
 					switch p.Kind {
 					case PendingRegister:
-						var draft abflow.Draft
-						if err = strict(response.Content, &draft); err == nil {
-							var cs []abflow.Candidate
-							cs, err = s.Candidates(draft)
-							if err == nil {
-								seq++
-								p.serverID = fmt.Sprintf("abflow-elicitation-%d", seq)
-								p.Kind = PendingConfirmPlan
-								p.Draft = draft
-								p.Candidates = cs
-								pending = p
-								if err = send(obj{
-									"id":     p.serverID,
-									"method": "elicitation/create",
-									"params": obj{
-										"message": candidateMessage(draft, cs),
-										"requestedSchema": formSchema(obj{
-											"days":    en("実験期間（日）", "7", "14", "21"),
-											"confirm": obj{"type": "boolean", "title": "計画・データ定義を確認し、固定することに同意します"},
-										}, "days", "confirm"),
-									},
-								}); err != nil {
-									return err
-								}
-								continue
+						var request obj
+						request, v, err = p.Registration.advance(s, response.Content)
+						if request != nil && err == nil {
+							if err = sendForm(p, request); err != nil {
+								return err
 							}
+							continue
 						}
-					case PendingConfirmPlan:
-						var a struct {
-							Days    string `json:"days"`
-							Confirm bool   `json:"confirm"`
-						}
-						if err = strict(response.Content, &a); err == nil {
-							var days abflow.DurationDays
-							days, err = abflow.ParseDurationDays(a.Days)
-							if err == nil {
-								v, err = s.RegisterDraft(p.Draft, p.Candidates, days, a.Confirm)
-							}
-						}
+					case PendingConfirmKPI:
+						v, err = confirmKPI(s, p.KPI, response.Content)
 					case PendingConfirmRun:
 						var a struct {
 							Confirm bool `json:"confirm"`
@@ -346,7 +282,7 @@ func Serve(s abflow.Store, in io.Reader, out io.Writer) error {
 				"protocolVersion": string(version),
 				"capabilities":    obj{"tools": obj{}},
 				"serverInfo":      obj{"name": "abflow", "version": "0.1.0"},
-				"instructions":    "Call ab_register, then ab_next for each allowed stage. User forms are required; never substitute AI-generated answers.",
+				"instructions":    "For a new KPI, ask in chat what to measure if unclear, then pass the conversation-based draft to ab_kpi_add. Call ab_register, then ab_next for each allowed stage. Only relay values the user already provided. Wait for the user to answer every form. Run look2 only after CONTINUE at look1. COMPLETE ends testing even at look1. On completion, call ab_report and give the user a link to the local HTML file. Report a winner only if the completed report has best_group. For non-inferiority plans, report non-inferiority only for groups listed in non_inferior_to_control and do not claim superiority. If a report contains sales_guardrail_pending_review, report the primary results and defer adoption until sales are verified.",
 			}); err != nil {
 				return err
 			}
@@ -399,6 +335,29 @@ func Serve(s abflow.Store, in io.Reader, out io.Writer) error {
 				if err = strict(call.Args, &a); err == nil {
 					v, err = s.PublicStatus(a.ID)
 				}
+			case ToolReport:
+				// Distinguish omitted options from explicit JSON null.
+				x := struct {
+					ID        abflow.ExperimentID `json:"id"`
+					Synthetic *bool               `json:"synthetic"`
+					ImageA    json.RawMessage     `json:"image_a"`
+					ImageB    json.RawMessage     `json:"image_b"`
+				}{Synthetic: new(bool)}
+				if err = strict(call.Args, &x); err != nil {
+					break
+				}
+				if x.Synthetic == nil {
+					err = fmt.Errorf("synthetic must be a boolean")
+					break
+				}
+				var imageA, imageB string
+				if x.ImageA != nil || x.ImageB != nil {
+					if json.Unmarshal(x.ImageA, &imageA) != nil || json.Unmarshal(x.ImageB, &imageB) != nil || imageA == "" || imageB == "" {
+						err = fmt.Errorf("image_a and image_b must both be nonempty strings")
+						break
+					}
+				}
+				v, err = s.ExportHTMLWithImages(x.ID, *x.Synthetic, imageA, imageB)
 			case ToolSQL:
 				var x struct {
 					ID    abflow.ExperimentID    `json:"id"`
@@ -413,13 +372,22 @@ func Serve(s abflow.Store, in io.Reader, out io.Writer) error {
 					}
 				}
 			case ToolRegister:
-				var x struct{}
-				if err = strict(call.Args, &x); err == nil {
-					request = obj{
-						"message":         "実験開始前に計画を登録します。過去7/14/21日分の集計済みテーブルからMDEを算出し、期間の同意を別途求めます。A/Aは別saltで1回、A/Bは2回。全体α=0.05、各回0.025、SRM閾値0.001。",
-						"requestedSchema": planForm(),
+				var args registerArgs
+				if err = strict(call.Args, &args); err == nil {
+					next.Kind = PendingRegister
+					request, err = next.Registration.start(s, args)
+				}
+			case ToolKPIAdd:
+				var args kpiDraftArgs
+				if err = strict(call.Args, &args); err == nil {
+					var question string
+					next.KPI, question, err = args.draft()
+					if question != "" {
+						v = obj{"question": question}
+					} else if err == nil {
+						next.Kind = PendingConfirmKPI
+						request = kpiConfirmForm(next.KPI)
 					}
-					next = pendingCall{Kind: PendingRegister}
 				}
 			case ToolNext:
 				if err = strict(call.Args, &a); err == nil {
@@ -430,13 +398,44 @@ func Serve(s abflow.Store, in io.Reader, out io.Writer) error {
 						var cut time.Time
 						stage, cut, err = st.Next(s.NowUTC())
 						if err == nil {
-							msg := fmt.Sprintf("実験 %s / %s / 指標 %s / カットオフ %s。", a.ID, stage, st.Plan.Metric, cut.Format(time.RFC3339))
+							label := "中間判定"
 							if stage == abflow.AnalysisAA {
-								msg += "開始前の登録済み履歴スナップショットを使います。"
-							} else {
-								msg += "実験開始からカットオフまでの累積スナップショットを使います。実際の割付ログを含めてください。"
+								label = "開始前の確認（A/Aテスト）"
+								if st.Plan.SeedFinder != nil {
+									label = "本番用の割り付けの事前確認"
+								}
+							} else if stage == abflow.AnalysisLook2 {
+								label = "本分析（最終判定）"
 							}
-							msg += "未購入・未発生の0を含め、登録条件と一致するDuckDBテーブルを確認してください。"
+							msg := fmt.Sprintf("%sを実行しますか？\n実験：%s\n指標：%s\n集計終了日時：%s。", label, a.ID, st.Plan.Metric, abflow.DisplayTime(cut))
+							if stage == abflow.AnalysisAA {
+								msg += "登録時と同じ過去データを使います。"
+								if st.Plan.SeedFinder != nil {
+									msg += "割り付けの選定にも使ったため、独立した検定は行いません。"
+								}
+							} else {
+								msg += "実験開始から集計終了日時までのデータを使います。実際の割付ログを含めてください。"
+							}
+							msg += "\n"
+							if st.Plan.MetricType == abflow.MetricBinary {
+								msg += "登録した指標の条件を満たす人は1、それ以外の対象者は0です。"
+							}
+							msg += "値が0の人も必ず含めてください。登録条件と一致するDuckDBテーブルを確認してください。"
+							if stage != abflow.AnalysisAA && st.Plan.DailyValuesRequired {
+								msg += "\n日別の値（daily_values）を開始から今回の集計終了まで、24時間ごとに並べてください。日別の差は考察に使い、検定は追加しません。"
+							}
+							if stage == abflow.AnalysisLook1 {
+								msg += "\n" + sequentialSummary(st.Plan)
+							} else if stage == abflow.AnalysisLook2 && st.Plan.Sequential != nil {
+								if st.Plan.IsNonInferiority() {
+									msg += fmt.Sprintf("\n本分析での各比較の片側 p 値の上限は約%.6gです。これが最後の判定です。", st.Plan.Sequential.FinalAlpha)
+								} else {
+									msg += fmt.Sprintf("\n本分析での各比較の両側 p 値の上限は約%.6gです。これが最後の判定です。", st.Plan.Sequential.FinalAlpha)
+								}
+							}
+							if stage != abflow.AnalysisAA && st.Plan.SalesGuardrail != nil {
+								msg += "\n継続率を分析します。採用前に売上ガードレールを別途確認してください。"
+							}
 							request = obj{
 								"message": msg,
 								"requestedSchema": formSchema(obj{
@@ -454,11 +453,8 @@ func Serve(s abflow.Store, in io.Reader, out io.Writer) error {
 				if !form {
 					err = fmt.Errorf("client does not advertise MCP form elicitation; refusing to proceed")
 				} else {
-					seq++
-					next.serverID = fmt.Sprintf("abflow-elicitation-%d", seq)
 					next.clientID = q.ID
-					pending = &next
-					if err = send(obj{"id": next.serverID, "method": "elicitation/create", "params": request}); err != nil {
+					if err = sendForm(&next, request); err != nil {
 						return err
 					}
 					continue
