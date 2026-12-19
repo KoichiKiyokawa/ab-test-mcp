@@ -1,0 +1,79 @@
+name: Mutation Test
+
+on:
+  # main のルールセットで必須のチェックにしているため、paths で絞らずすべての PR で実行します。
+  # Go の変更がない PR は調べる変異体がなく、すぐに成功します。
+  pull_request:
+    branches: [main]
+  schedule:
+    # 毎週月曜 03:00 JST
+    - cron: "0 18 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mutation-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # PR では変更した行の変異体だけを調べ、テスト効力が 75% 未満なら失敗させます。
+  mutation:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+
+      - uses: jdx/mise-action@v5.6.0
+
+      - name: Run Gremlins on changed lines
+        run: gremlins unleash --diff "origin/${GITHUB_BASE_REF}" -o gremlins.json ./...
+
+      - name: Write job summary
+        if: always() && hashFiles('gremlins.json') != ''
+        run: scripts/mutation-summary.sh gremlins.json "ミューテーションテスト（変更行）" >> "$GITHUB_STEP_SUMMARY"
+
+      # Gremlins の --threshold-efficacy は検査した変異体が 0 件でも失敗するため、
+      # 変異体がある場合だけ判定します。
+      - name: Check test efficacy
+        env:
+          THRESHOLD: "75"
+        run: |
+          jq -e --argjson t "$THRESHOLD" '
+            (.mutants_killed + .mutants_lived) as $n
+            | if $n == 0 then true else .test_efficacy >= $t end
+          ' gremlins.json > /dev/null || {
+            echo "::error::変更行のテスト効力が ${THRESHOLD}% 未満です。Job summary の生き残った変異体を確認してください。"
+            exit 1
+          }
+
+  # 定期実行ではリポジトリ全体を調べ、導入時のスコアを下回ったら失敗させます。
+  mutation-full:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: jdx/mise-action@v5.6.0
+
+      - name: Run Gremlins on all packages
+        run: >-
+          gremlins unleash -o gremlins.json
+          --threshold-efficacy 75
+          --threshold-mcover 94
+          ./...
+
+      - name: Write job summary
+        if: always() && hashFiles('gremlins.json') != ''
+        run: scripts/mutation-summary.sh gremlins.json "ミューテーションテスト（全体）" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7.0.2
+        if: always() && hashFiles('gremlins.json') != ''
+        with:
+          name: gremlins-report
+          path: gremlins.json
