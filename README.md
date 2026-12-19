@@ -148,3 +148,31 @@ tool_timeout_sec = 1800
 ```
 
 </details>
+
+## 開発
+
+`mise install` で Go、DuckDB CLI、[Gremlins](https://github.com/go-gremlins/gremlins)（ミューテーションテスト）をそろえます。Gremlins は mise で入れるため、`go.mod` に外部モジュールは増えません。
+
+```sh
+go test -race ./...
+
+# ミューテーションテスト: main との差分だけ（数十秒）／全体（手元で約9分）
+gremlins unleash --diff origin/main ./...
+gremlins unleash -o gremlins.json ./...
+scripts/mutation-summary.sh gremlins.json
+```
+
+テストが変異を検出できずに残った変異体（`LIVED`）は、その行の振る舞いを確かめるテストが不足していることを示します。CI では PR の変更行だけを調べ、テスト効力が 75% 未満ならチェックを失敗させます（調べる変異体がない PR は成功）。生き残った変異体は Job summary に表示します。毎週の全体実行では、テスト効力 75%、変異体のカバー率 94% を下回ると失敗します（導入時はそれぞれ 75.7%、94.3%）。
+
+### GitHub の設定（Terraform）
+
+main のルールセットは `infra/github/` の Terraform で管理しています。Terraform も mise で入ります。削除・強制 push の禁止と直線履歴に加え、PR 経由のマージ（squash のみ）と、CI の `test`・`mutation` の成功を必須にしています。
+
+```sh
+export GITHUB_TOKEN=$(gh auth token)
+terraform -chdir=infra/github init
+terraform -chdir=infra/github plan
+terraform -chdir=infra/github apply
+```
+
+state は手元にだけ置き、Git では管理しません。失った場合も、`main.tf` の `import` ブロックにより次の `apply` で既存のルールセットを取り込み直します。必須チェックにするワークフローは、`paths` で対象を絞らないでください。対象外の PR でチェックが報告されず、マージできなくなります。
