@@ -127,8 +127,8 @@ export function prepare(root, s, historyEnd) {
       SELECT d, i, ${pre} AS pre_metric
       FROM (VALUES (7), (14), (21)) AS days(d) CROSS JOIN range(${users}) AS visitors(i))
     SELECT d::INTEGER AS duration_days, make_timestamptz(${historyEnd} * 1000) AS cutoff_at,
-      'visitor-'||i AS user_id, ${aggregate}(${series("historical", "d", s.a)})::DOUBLE AS metric,
-      pre_metric::DOUBLE AS pre_metric
+      'visitor-'||i AS user_id, ${aggregate}(${series("historical", "d", s.a)})::DOUBLE AS metric
+      ${s.cuped ? ", pre_metric::DOUBLE AS pre_metric" : ""}
     FROM x;
     CREATE TABLE observed (duration_days INTEGER, cutoff_at TIMESTAMPTZ,
       user_id VARCHAR, metric DOUBLE, pre_metric DOUBLE, actual_group INTEGER,

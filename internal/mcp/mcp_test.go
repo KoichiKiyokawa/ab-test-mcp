@@ -38,7 +38,7 @@ func histCUPED(n int) []byte {
 
 func mockQuery(_ string, q string) ([]byte, error) {
 	if strings.Contains(q, "information_schema.columns") {
-		return []byte("table_schema,table_name,has_group\nmain,hist,0\nmain,observed,1\n"), nil
+		return []byte("table_schema,table_name,has_group,has_pre_metric\nmain,hist,0,0\nmain,observed,1,0\n"), nil
 	}
 	if strings.Contains(q, "epoch_us(max(cutoff_at))") {
 		return []byte("cutoff_us\n1780272000000000\n"), nil
@@ -58,6 +58,13 @@ func mockQuery(_ string, q string) ([]byte, error) {
 		return gen(21000), nil
 	}
 	return nil, fmt.Errorf("unexpected query: %s", q)
+}
+
+func mockCovariateQuery(db, q string) ([]byte, error) {
+	if strings.Contains(q, "information_schema.columns") {
+		return []byte("table_schema,table_name,has_group,has_pre_metric\nmain,hist,0,1\nmain,observed,1,1\n"), nil
+	}
+	return mockQuery(db, q)
 }
 
 func startServer(t *testing.T, s abflow.Store) (func(obj), func() obj, func()) {
@@ -100,7 +107,7 @@ func startServer(t *testing.T, s abflow.Store) (func(obj), func() obj, func()) {
 func TestMCPRegistrationAndTools(t *testing.T) {
 	t.Setenv("ABFLOW_DATABASE", "/tmp/test.duckdb")
 	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
-	s := abflow.Store{Dir: t.TempDir(), Now: func() time.Time { return now }, Query: mockQuery}
+	s := abflow.Store{Dir: t.TempDir(), Now: func() time.Time { return now }, Query: mockCovariateQuery}
 	send, recv, cleanup := startServer(t, s)
 	defer cleanup()
 
@@ -196,16 +203,17 @@ func TestMCPRegistrationAndTools(t *testing.T) {
 	msg := v["params"].(obj)["message"].(string)
 	for _, x := range []string{
 		"7日間なら約", "14日間なら約", "21日間なら約",
-		"対象者は合計7000人、売上（対象ユーザー1人あたり）の平均は8.9937）",
-		"対象者は合計14000人、売上（対象ユーザー1人あたり）の平均は8.9983）",
-		"対象者は合計21000人、売上（対象ユーザー1人あたり）の平均は8.9983）",
+		"対象者は合計7000人、売上（対象ユーザー1人あたり）の平均は15.491）", "CUPEDを自動適用",
 	} {
 		if !strings.Contains(msg, x) {
 			t.Fatal(msg)
 		}
 	}
 	answer(obj{"duration": "詳細設定を変更する"})
-	answer(obj{"cuped": true})
+	if properties()["cuped"] != nil {
+		t.Fatal("manual CUPED toggle")
+	}
+	answer(obj{"groups": 2})
 	if msg := v["params"].(obj)["message"].(string); !strings.Contains(msg, "対象者は合計7000人、売上（対象ユーザー1人あたり）の平均は15.491）") {
 		t.Fatal(msg)
 	}

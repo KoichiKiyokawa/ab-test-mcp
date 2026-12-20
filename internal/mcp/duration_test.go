@@ -10,7 +10,7 @@ import (
 )
 
 func TestDurationAfterChangingSettings(t *testing.T) {
-	s := abflow.Store{Dir: t.TempDir(), Query: mockQuery, Now: func() time.Time {
+	s := abflow.Store{Dir: t.TempDir(), Query: mockCovariateQuery, Now: func() time.Time {
 		return time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 	}}
 	var r registration
@@ -26,12 +26,12 @@ func TestDurationAfterChangingSettings(t *testing.T) {
 		return form["message"].(string)
 	}
 	msg := answer(`{"metric":"売上（対象ユーザー1人あたり）"}`)
-	if strings.Contains(msg, "CUPED") || strings.Contains(msg, "分散低減率") || strings.Count(msg, "事前平均比") != 3 {
+	if !strings.Contains(msg, "CUPED") || !strings.Contains(msg, "分散低減率") || strings.Count(msg, "事前平均比") != 3 {
 		t.Error(msg)
 	}
 	answer(`{"duration":"詳細設定を変更する"}`)
-	msg = answer(`{"cuped":true,"population":"商品が入った状態で購入手続きを開いたゲストと会員"}`)
-	for _, want := range []string{"CUPEDでばらつきを調整済み", "商品が入った状態で購入手続きを開いたゲストと会員", "計画に記録", "テーブルを自動で絞り込みません"} {
+	msg = answer(`{"population":"商品が入った状態で購入手続きを開いたゲストと会員"}`)
+	for _, want := range []string{"CUPEDを自動適用", "商品が入った状態で購入手続きを開いたゲストと会員", "計画に記録", "テーブルを自動で絞り込みません"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("missing %q: %s", want, msg)
 		}
@@ -108,6 +108,35 @@ func TestDurationSampleSizeForTarget(t *testing.T) {
 		msg = r.durationForm()["message"].(string)
 		if !strings.Contains(msg, "必要人数は見積もれません") || strings.Contains(msg, "Inf") || strings.Contains(msg, "NaN") {
 			t.Error(msg)
+		}
+	}
+}
+
+func TestCUPEDTracksSelectedDuration(t *testing.T) {
+	s := abflow.Store{Dir: t.TempDir(), Now: func() time.Time { return time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC) }, Query: func(db, sql string) ([]byte, error) {
+		if strings.Contains(sql, "duration_days = 7 ") && strings.Contains(sql, "pre_metric") {
+			return []byte("user_id,metric,pre_metric\nu,1,\n"), nil
+		}
+		return mockCovariateQuery(db, sql)
+	}}
+	var r registration
+	if _, err := r.start(s, registerArgs{Goal: "売上を増やす", Database: "/tmp/test.duckdb"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.collect(s, json.RawMessage(`{"metric":"売上（対象ユーザー1人あたり）"}`)); err != nil {
+		t.Fatal(err)
+	}
+	for _, days := range []string{"14日", "7日", "21日"} {
+		form, err := r.collect(s, json.RawMessage(`{"duration":"`+days+`"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		adjusted := days != "7日"
+		if r.draft.UseCUPED != adjusted || strings.Contains(form["message"].(string), "CUPEDを自動適用") != adjusted {
+			t.Fatal(form)
+		}
+		if _, _, err := r.decide(s, json.RawMessage(`{"action":"期間を変更する"}`)); err != nil {
+			t.Fatal(err)
 		}
 	}
 }

@@ -50,19 +50,19 @@ func (p Plan) CheckDuration(c Candidate) error {
 }
 
 type Draft struct {
-	ID              ExperimentID   `json:"id"`
-	Goal            string         `json:"goal,omitempty"`
-	Metric          string         `json:"metric"`
-	Population      string         `json:"population"`
-	MetricType      MetricType     `json:"metric_type"`
-	Direction       Direction      `json:"direction"`
-	Groups          int            `json:"groups"`
-	Start           time.Time      `json:"start"`
-	ComparisonMode  ComparisonMode `json:"comparison_mode"`
-	Database        string         `json:"database"`
-	HistoricalTable TableName      `json:"historical_table"`
-	HistoricalEnd   time.Time      `json:"historical_end"`
-	ObservedTable   TableName      `json:"observed_table"`
+	ID                   ExperimentID   `json:"id"`
+	Goal                 string         `json:"goal,omitempty"`
+	Metric               string         `json:"metric"`
+	Population           string         `json:"population"`
+	MetricType           MetricType     `json:"metric_type"`
+	Direction            Direction      `json:"direction"`
+	Groups               int            `json:"groups"`
+	Start                time.Time      `json:"start"`
+	ComparisonMode       ComparisonMode `json:"comparison_mode"`
+	Database             string         `json:"database"`
+	HistoricalTable      TableName      `json:"historical_table"`
+	HistoricalEnd        time.Time      `json:"historical_end"`
+	ObservedTable        TableName      `json:"observed_table"`
 	TargetMDE            float64        `json:"target_mde"`
 	NonInferiorityMargin float64        `json:"non_inferiority_margin,omitempty"`
 	UseCUPED             bool           `json:"use_cuped,omitempty"`
@@ -72,22 +72,22 @@ type Draft struct {
 
 func (d Draft) Plan() Plan {
 	return Plan{
-		ID:              d.ID,
-		Goal:            d.Goal,
-		Metric:          d.Metric,
-		Population:      d.Population,
-		MetricType:      d.MetricType,
-		Direction:       d.Direction,
-		Groups:          d.Groups,
-		Start:           d.Start,
-		ComparisonMode:  d.ComparisonMode,
-		MinN:            30,
-		Look1Days:       Duration7.Look1Days(),
-		Look2Days:       Duration7,
-		Database:        d.Database,
-		HistoricalTable: d.HistoricalTable,
-		HistoricalEnd:   d.HistoricalEnd,
-		ObservedTable:   d.ObservedTable,
+		ID:                   d.ID,
+		Goal:                 d.Goal,
+		Metric:               d.Metric,
+		Population:           d.Population,
+		MetricType:           d.MetricType,
+		Direction:            d.Direction,
+		Groups:               d.Groups,
+		Start:                d.Start,
+		ComparisonMode:       d.ComparisonMode,
+		MinN:                 30,
+		Look1Days:            Duration7.Look1Days(),
+		Look2Days:            Duration7,
+		Database:             d.Database,
+		HistoricalTable:      d.HistoricalTable,
+		HistoricalEnd:        d.HistoricalEnd,
+		ObservedTable:        d.ObservedTable,
 		TargetMDE:            d.TargetMDE,
 		NonInferiorityMargin: d.NonInferiorityMargin,
 		UseCUPED:             d.UseCUPED,
@@ -164,7 +164,11 @@ func SnapshotSQL(p Plan, stage SnapshotStage, days int) (string, error) {
 	}
 	fields := "CAST(user_id AS VARCHAR) AS user_id, " + metric + " AS metric"
 	if p.UseCUPED {
-		fields += ", CAST(pre_metric AS DOUBLE) AS pre_metric"
+		if stage.IsHistorical() {
+			fields += ", TRY_CAST(pre_metric AS DOUBLE) AS pre_metric"
+		} else {
+			fields += ", CAST(pre_metric AS DOUBLE) AS pre_metric"
+		}
 	}
 	if stage.IsObserved() {
 		g, err := GroupSQL(p, StageAB)
@@ -189,6 +193,8 @@ func (s Store) query(database, sql string) ([]byte, error) {
 	}
 	return DuckQuery(database, sql)
 }
+
+var errInvalidPreMetric = fmt.Errorf("invalid historical pre_metric")
 
 func historicalMoments(b []byte, metricType MetricType, useCUPED bool) (stats.BivariateMoments, error) {
 	var m stats.BivariateMoments
@@ -231,7 +237,7 @@ func historicalMoments(b []byte, metricType MetricType, useCUPED bool) (stats.Bi
 		if useCUPED {
 			x, err = strconv.ParseFloat(v[2], 64)
 			if err != nil || !stats.Finite(x) {
-				return m, fmt.Errorf("invalid historical pre_metric")
+				return m, errInvalidPreMetric
 			}
 		}
 		m.Add(y, x)
@@ -244,6 +250,41 @@ func historicalMoments(b []byte, metricType MetricType, useCUPED bool) (stats.Bi
 }
 
 func (s Store) Candidates(d Draft) ([]Candidate, error) {
+	return s.candidates(d, false)
+}
+
+// AutoCandidates uses CUPED only for durations with usable pre-experiment data.
+// The presence of a variance reduction estimate records that choice, even at 0%.
+func (s Store) AutoCandidates(d Draft, hasPreMetric bool) ([]Candidate, error) {
+	d.UseCUPED = hasPreMetric
+	return s.candidates(d, hasPreMetric)
+}
+
+func (s Store) planningData(p Plan, days DurationDays, auto bool) ([]byte, stats.BivariateMoments, bool, error) {
+	q, err := SnapshotSQL(p, SnapshotPlanning, int(days))
+	if err != nil {
+		return nil, stats.BivariateMoments{}, false, err
+	}
+
+	b, err := s.query(p.Database, q)
+	if err != nil {
+		return nil, stats.BivariateMoments{}, false, err
+	}
+	m, err := historicalMoments(b, p.MetricType, p.UseCUPED)
+	if auto && (err == nil || err == errInvalidPreMetric) {
+		adj, _, _ := m.CUPEDVariance()
+		if err != nil || m.M2X <= 0 || !stats.Finite(m.M2X) || !stats.Finite(adj) || adj <= 0 {
+			p.UseCUPED = false
+			return s.planningData(p, days, false)
+		}
+	}
+	if err != nil {
+		return nil, m, false, fmt.Errorf("事前データ「%s」（%d日分）\n%w", p.HistoricalTable, days, err)
+	}
+	return b, m, p.UseCUPED, nil
+}
+
+func (s Store) candidates(d Draft, auto bool) ([]Candidate, error) {
 	p := d.Plan()
 	if err := p.validateDesign(); err != nil {
 		return nil, err
@@ -256,17 +297,9 @@ func (s Store) Candidates(d Draft) ([]Candidate, error) {
 	}
 	cs := []Candidate{}
 	for _, days := range AllDurations() {
-		q, err := SnapshotSQL(p, SnapshotPlanning, int(days))
+		b, m, useCUPED, err := s.planningData(p, days, auto)
 		if err != nil {
 			return nil, err
-		}
-		b, err := s.query(p.Database, q)
-		if err != nil {
-			return nil, err
-		}
-		m, err := historicalMoments(b, p.MetricType, p.UseCUPED)
-		if err != nil {
-			return nil, fmt.Errorf("事前データ「%s」（%d日分）\n%w", p.HistoricalTable, days, err)
 		}
 		// Conservative worst pair: two smallest bucket allocations.
 		w1, w2 := 1.0, 1.0
@@ -301,7 +334,7 @@ func (s Store) Candidates(d Draft) ([]Candidate, error) {
 		}
 		varForMDE := m.VarianceY()
 		var cupedPct *float64
-		if p.UseCUPED {
+		if useCUPED {
 			adjVar, _, r2 := m.CUPEDVariance()
 			if !stats.Finite(adjVar) || adjVar <= 0 {
 				return nil, fmt.Errorf("day %d: CUPED-adjusted variance must be positive", days)

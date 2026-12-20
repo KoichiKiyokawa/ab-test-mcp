@@ -67,7 +67,7 @@ async function run(call, clock) {
   }
   const answers = [{ goal: s.goal }, { metric: s.metric }];
   if (s.retention) answers.push({ event: s.retention, max_sales_decline_percent: s.limit });
-  answers.push({ duration: "詳細設定を変更する" }, { population: s.population, cuped: s.cuped ?? false },
+  answers.push({ duration: "詳細設定を変更する" }, { population: s.population },
     { duration: s.days + "日" }, { action: "この内容で登録する" });
   const { plan, status } = await call("ab_register", { database: db.file }, answers);
   assert.equal(status, "REGISTERED");
