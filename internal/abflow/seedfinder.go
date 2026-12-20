@@ -17,9 +17,10 @@ import (
 // https://www.microsoft.com/en-us/research/articles/patterns-of-trustworthy-experimentation-pre-experiment-stage/
 // The fixed search budget, score, and tie-break below are local design choices.
 const (
-	seedMethod     = "seedfinder_v1"
-	seedCandidates = 200
-	seedTieBreak   = "lowest_candidate_number"
+	seedMethod          = "seedfinder_v1"
+	seedCovariateMethod = "seedfinder_pre_metric_v2"
+	seedCandidates      = 200
+	seedTieBreak        = "lowest_candidate_number"
 )
 
 // SeedSelection and the chosen production salt are both covered by PlanSHA.
@@ -71,7 +72,8 @@ func (p Plan) validateSeedSelection() error {
 	if s == nil {
 		return nil
 	}
-	if p.Sequential == nil || s.Method != seedMethod || s.TieBreak != seedTieBreak ||
+	validMethod := s.Method == seedMethod || (p.UseCUPED && s.Method == seedCovariateMethod)
+	if p.Sequential == nil || !validMethod || s.TieBreak != seedTieBreak ||
 		s.Candidates != seedCandidates || s.Eligible < 1 || s.Eligible > s.Candidates ||
 		s.Selected < 1 || s.Selected > s.Candidates || !s.BaseSalt.Valid() || p.Salt != s.salt() ||
 		s.SignificantPairs < 0 || s.SignificantPairs > p.Pairs() ||
@@ -114,6 +116,13 @@ func (s *SeedSelection) evaluate(p Plan, rows []metricRow) error {
 	moments, chi, err := r.prepareGroups(p, groups, len(rows))
 	if err != nil {
 		return err
+	}
+	// Keep eligibility checks on the original outcome. Rank by the
+	// covariate adjusted for in production, never by the CUPED residual.
+	if p.UseCUPED {
+		for i, g := range groups {
+			moments[i] = stats.Moments{N: g.N, Mean: g.MeanX, M2: g.M2X}
+		}
 	}
 	s.AllocationChiSquare = chi
 	alpha := p.alpha(AnalysisAA)
@@ -198,6 +207,9 @@ func selectSeed(p Plan, history []byte, base Salt) (*SeedSelection, error) {
 		return nil, fmt.Errorf("割り付け候補%d件のうち、条件を満たす候補がありません。%sです。再抽選は行いません。", seedCandidates, strings.Join(reasons, "、"))
 	}
 	best.Method, best.TieBreak = seedMethod, seedTieBreak
+	if p.UseCUPED {
+		best.Method = seedCovariateMethod
+	}
 	best.Candidates, best.Eligible = seedCandidates, eligible
 	return &best, nil
 }
