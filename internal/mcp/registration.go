@@ -468,7 +468,11 @@ func (r *registration) planForm() obj {
 	msg := fmt.Sprintf("この内容で登録しますか？\n目的：%s\n主指標：%s（%s）\n対象：%s\n比較：%dグループ。%s\n%s\nデータ：%s\n事前：%s（%s時点）／実験：%s",
 		p.Goal, p.Metric, directionLabel(p.Direction), p.Population, p.Groups, comparison,
 		registrationSchedule(p.Start, r.days), p.Database, p.HistoricalTable, abflow.DisplayTime(p.HistoricalEnd), p.ObservedTable)
-	msg += "\n" + selectionSummary + "\n" + sequentialSummary(p)
+	assignment := selectionSummary
+	if p.UseCUPED {
+		assignment = "過去データで200通りの割り付けを比べ、人数とCUPEDの共変量（pre_metric）の偏りが小さい候補を固定します。過去と本番で同じ利用者には同じ開始前の値を使ってください。"
+	}
+	msg += "\n" + assignment + "\n" + sequentialSummary(p)
 	msg += "\n日別の差の確認には、実験データに開始から24時間ごとの値（daily_values）が必要です。割付前は NULL、割付後の未発生は 0 とします。"
 	if p.SalesGuardrail != nil {
 		msg += fmt.Sprintf("\n売上ガードレール：対象ユーザー1人あたりの売上の減少が、現行版比で%g%%以内かを採用前に別途確認します。この判定では継続率を分析します。", p.SalesGuardrail.MaxDeclinePercent)

@@ -50,6 +50,18 @@ func TestSeedfinderFreezesProductionAssignment(t *testing.T) {
 	}
 	p := st.Plan
 	selection := p.SeedFinder
+	legacy := p
+	old := *selection
+	old.Method = seedMethod
+	legacy.SeedFinder = &old
+	if err := legacy.Validate(); err != nil {
+		t.Fatalf("legacy CUPED plan: %v", err)
+	}
+	invalid := p
+	invalid.UseCUPED = false
+	if invalid.validateSeedSelection() == nil {
+		t.Fatal("accepted covariate ranking without CUPED")
+	}
 	if queries != 1 || st.Status != StatusRegistered || len(st.Reports) != 0 || prepared.SeedFinder == nil || PlanHash(prepared) != st.PlanSHA {
 		t.Fatalf("selection was not frozen before preparation: %+v (%d queries)", st, queries)
 	}
@@ -308,4 +320,18 @@ func TestSeedfinderMetadataValidation(t *testing.T) {
 	if _, err := s.Register(p); err == nil {
 		t.Fatal("accepted preselected seed")
 	}
+}
+
+func TestSeedfinderBalancesCUPEDCovariate(t *testing.T) {
+	d := sampleDraft(time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC))
+	d.UseCUPED = true
+	got, err := selectSeed(d.Plan(), histCUPED(600), testBaseSalt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// histCUPED has the same X as hist's Y, but a different residual.
+	if got.Method != seedCovariateMethod || got.Selected != 150 || got.Eligible != 200 {
+		t.Fatalf("unexpected selection: %+v", got)
+	}
+	closeTo(t, got.MaxAbsT, 0.4810158421316351)
 }

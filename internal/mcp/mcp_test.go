@@ -210,6 +210,9 @@ func TestMCPRegistrationAndTools(t *testing.T) {
 		t.Fatal(msg)
 	}
 	answer(obj{"duration": "14日"})
+	if summary := v["params"].(obj)["message"].(string); !strings.Contains(summary, "pre_metric") || strings.Contains(summary, selectionSummary) {
+		t.Fatal(summary)
+	}
 	if files, err := os.ReadDir(s.Dir); err != nil || len(files) != 0 {
 		t.Fatal("registered before user approval", files, err)
 	}
