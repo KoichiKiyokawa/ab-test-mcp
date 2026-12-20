@@ -1,0 +1,11 @@
+design,n,welch_cuped,max_failed_rate,pearson_unadjusted_max_grid
+random,10,exceeds,0.81733,0.04219055175781255
+random,20,exceeds,0.66739,0.0502168530800348
+random,30,exceeds,0.54743,0.05436823062325616
+random,40,exceeds,0.44523,0.058749886592328535
+random,50,exceeds,0.36889,0.05688908033678633
+random,100,unresolved,0.13384,0.055965760438793574
+SF-X,30,exceeds,0.54196,not_applicable
+SF-X,40,exceeds,0.45094,not_applicable
+SF-X,50,exceeds,0.3682,not_applicable
+SF-X,100,exceeds,0.13324,not_applicable

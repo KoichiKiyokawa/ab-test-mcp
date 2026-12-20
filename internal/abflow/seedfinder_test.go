@@ -335,3 +335,34 @@ func TestSeedfinderBalancesCUPEDCovariate(t *testing.T) {
 	}
 	closeTo(t, got.MaxAbsT, 0.4810158421316351)
 }
+
+func TestSeedfinderSmallBinaryRegistration(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 76)
+	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	d := sampleDraft(now)
+	d.Metric, d.MetricType, d.Groups, d.UseCUPED = "purchase", MetricBinary, 2, true
+	d.TargetMDE = 0
+	var history strings.Builder
+	history.WriteString("user_id,metric,pre_metric\n")
+	for i := range 80 {
+		fmt.Fprintf(&history, "u%03d,%d,%d\n", i, i%2, i/2%2)
+	}
+	s := Store{Dir: t.TempDir(), Now: func() time.Time { return now },
+		Query: func(_, _ string) ([]byte, error) { return []byte(history.String()), nil }}
+	cs, err := s.Candidates(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := s.RegisterDraft(d, cs, Duration14, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selection := st.Plan.SeedFinder
+	if selection == nil || selection.Method != seedCovariateMethod || selection.Candidates != 200 || st.Plan.Salt != selection.salt() {
+		t.Fatalf("unexpected small-sample allocation: %+v", selection)
+	}
+	r, err := s.RunDuck(d.ID, AnalysisAA, d.HistoricalEnd)
+	if err != nil || r.Outcome != OutcomeAAPassed || r.CUPED == nil {
+		t.Fatalf("precheck: %+v, %v", r, err)
+	}
+}

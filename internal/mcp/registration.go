@@ -79,6 +79,7 @@ type registration struct {
 	databases      []string
 	historical     []abflow.TableName
 	observed       []abflow.TableName
+	preMetric      map[abflow.TableName]bool
 }
 
 func (r *registration) form(step registerStep, message string, props obj, required ...string) obj {
@@ -232,7 +233,7 @@ func (r *registration) selectDatabase(s abflow.Store, name string) (obj, error) 
 
 func (r *registration) tableForm(s abflow.Store) (obj, error) {
 	var err error
-	r.historical, r.observed, err = s.SnapshotTables(r.draft.Database)
+	r.historical, r.observed, r.preMetric, err = s.SnapshotTables(r.draft.Database)
 	if err != nil {
 		if errors.Is(err, exec.ErrNotFound) {
 			return nil, errors.New("DuckDB CLI（duckdb）が見つかりません。ファイルのパスを再入力する必要はありません。MCP サーバーの実行環境で duckdb のインストールと PATH の設定を確認してから、登録をやり直してください。")
@@ -287,10 +288,14 @@ func (r *registration) readHistory(s abflow.Store) (obj, error) {
 	return r.estimate(s)
 }
 
+func (r *registration) hasPreMetric() bool {
+	return r.preMetric[r.draft.HistoricalTable] && r.preMetric[r.draft.ObservedTable]
+}
+
 func (r *registration) estimate(s abflow.Store) (obj, error) {
 	draft := r.draft
 	draft.Start = time.Time{}
-	candidates, err := s.Candidates(draft)
+	candidates, err := s.AutoCandidates(draft, r.hasPreMetric())
 	if err != nil {
 		return nil, err
 	}
@@ -335,6 +340,7 @@ func (r *registration) durationForm() obj {
 	} else if p.TargetMDE > 0 {
 		msg += " 希望する差は" + p.MetricType.FormatPlanningEffect(p.TargetMDE) + "です。"
 	}
+	hasAdjusted := false
 	var values []string
 	var recommended string
 	for _, c := range r.candidates {
@@ -356,8 +362,11 @@ func (r *registration) durationForm() obj {
 		if r.draft.MetricType == abflow.MetricMean && c.Mean > 0 && c.Relative != nil {
 			msg += fmt.Sprintf(" ／ 事前平均比 約%.3g%%", *c.Relative)
 		}
-		if r.draft.UseCUPED && c.CUPEDVarianceReduction != nil {
-			msg += fmt.Sprintf(" ／ 事前データでの分散低減率 %.3g%%", *c.CUPEDVarianceReduction)
+		if c.CUPEDVarianceReduction != nil {
+			hasAdjusted = true
+			msg += fmt.Sprintf(" ／ CUPEDを自動適用。事前データでの分散低減率 %.3g%%", *c.CUPEDVarianceReduction)
+		} else if r.hasPreMetric() {
+			msg += " ／ 事前指標で調整できないためCUPEDなし"
 		}
 		if targetEffect > 0 {
 			msg += durationSampleSize(c, targetEffect)
@@ -378,9 +387,7 @@ func (r *registration) durationForm() obj {
 		if p.IsNonInferiority() {
 			intro = "過去と同じくらいのデータが集まり、変更版と現行版に差がない場合に、本分析の基準で約8割の確率で非劣性を確認できる許容悪化幅の目安です。早期終了はこの見積もりに含みません。"
 		}
-		if r.draft.UseCUPED {
-			intro += "開始前の指標を使い、CUPEDでばらつきを調整済みです。"
-		} else if r.draft.MetricType == abflow.MetricBinary {
+		if !hasAdjusted && r.draft.MetricType == abflow.MetricBinary {
 			intro += "対象人数が同じ場合、割合が50%に近いほど小さな差を見つけにくくなります。"
 		}
 		if targetEffect > 0 {
@@ -416,7 +423,6 @@ func (r *registration) settingsForm() obj {
 		"population":             obj{"type": "string", "title": "対象ユーザーと除外条件", "default": r.draft.Population},
 		"groups":                 obj{"type": "integer", "title": "グループ数（現行版を含む）", "minimum": 2, "maximum": abflow.Buckets, "default": r.draft.Groups},
 		"comparison":             obj{"type": "string", "title": "比べるグループ", "enum": []string{compareControl, compareAll}, "default": comparison},
-		"cuped":                  obj{"type": "boolean", "title": "開始前の指標を使ってばらつきを減らす（CUPED）", "default": r.draft.UseCUPED},
 		"target":                 obj{"type": "number", "title": title, "minimum": 0, "default": target, "description": "指定しない場合は0"},
 		"non_inferiority_margin": obj{"type": "number", "title": marginTitle, "minimum": 0, "default": margin, "description": "通常の優越性検定では0"},
 	})
@@ -478,7 +484,11 @@ func (r *registration) planForm() obj {
 		msg += fmt.Sprintf("\n売上ガードレール：対象ユーザー1人あたりの売上の減少が、現行版比で%g%%以内かを採用前に別途確認します。この判定では継続率を分析します。", p.SalesGuardrail.MaxDeclinePercent)
 	}
 	if p.UseCUPED {
-		msg += "\n開始前の指標でばらつきを調整します（CUPED）。"
+		msg += "\nCUPEDを自動適用します。"
+	} else if r.hasPreMetric() {
+		msg += "\nこの期間は事前指標に欠損や数値の問題があるか、指標または調整後の値にばらつきがないため、CUPEDを使いません。"
+	} else {
+		msg += "\n事前データと実験データの両方に pre_metric 列がそろっていないため、CUPEDを使いません。"
 	}
 	if p.IsNonInferiority() {
 		msg += "\n検定：非劣性検定（許容する悪化幅：" + p.MetricType.FormatPlanningEffect(p.NonInferiorityMargin) + "）"
@@ -577,6 +587,7 @@ func (r *registration) collect(s abflow.Store, content json.RawMessage) (obj, er
 		for _, c := range r.candidates {
 			if a.Duration == durationLabel(c.Days) && r.draft.Plan().CheckDuration(c) == nil {
 				r.days = c.Days
+				r.draft.UseCUPED = c.CUPEDVarianceReduction != nil
 				if !r.draft.Start.After(s.NowUTC()) {
 					r.draft.Start = suggestedStart(s)
 				}
@@ -706,7 +717,6 @@ func (r *registration) setSettings(s abflow.Store, content json.RawMessage) (obj
 		Population           string
 		Groups               *int
 		Comparison           string
-		CUPED                *bool
 		Target               *float64
 		NonInferiorityMargin *float64 `json:"non_inferiority_margin"`
 	}
@@ -729,9 +739,7 @@ func (r *registration) setSettings(s abflow.Store, content json.RawMessage) (obj
 	default:
 		return nil, fmt.Errorf("比較方法を選んでください")
 	}
-	if a.CUPED != nil {
-		r.draft.UseCUPED = *a.CUPED
-	}
+
 	if a.Target != nil {
 		r.draft.TargetMDE = *a.Target
 		if r.draft.MetricType == abflow.MetricBinary {

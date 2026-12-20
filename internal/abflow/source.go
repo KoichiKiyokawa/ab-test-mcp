@@ -9,31 +9,34 @@ import (
 )
 
 // SnapshotTables finds the tables with columns required for each analysis stage.
-func (s Store) SnapshotTables(database string) (historical, observed []TableName, err error) {
+func (s Store) SnapshotTables(database string) (historical, observed []TableName, preMetric map[TableName]bool, err error) {
 	b, err := s.query(database, `
 SELECT table_schema, table_name,
-       CAST(count(*) FILTER (WHERE lower(column_name) = 'actual_group') AS INTEGER) AS has_group
+       CAST(count(*) FILTER (WHERE lower(column_name) = 'actual_group') AS INTEGER) AS has_group,
+       CAST(count(*) FILTER (WHERE lower(column_name) = 'pre_metric') AS INTEGER) AS has_pre_metric
 FROM information_schema.columns
 WHERE table_catalog = current_database()
-  AND lower(column_name) IN ('duration_days', 'cutoff_at', 'user_id', 'metric', 'actual_group')
+  AND lower(column_name) IN ('duration_days', 'cutoff_at', 'user_id', 'metric', 'actual_group', 'pre_metric')
 GROUP BY table_schema, table_name
-HAVING count(DISTINCT lower(column_name)) FILTER (WHERE lower(column_name) <> 'actual_group') = 4
+HAVING count(DISTINCT lower(column_name)) FILTER (WHERE lower(column_name) NOT IN ('actual_group', 'pre_metric')) = 4
 ORDER BY table_schema, table_name`)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	rows, err := csv.NewReader(bytes.NewReader(b)).ReadAll()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	if len(rows) == 0 || len(rows[0]) != 3 {
-		return nil, nil, fmt.Errorf("DuckDB のテーブル情報を読み取れませんでした")
+	if len(rows) == 0 || len(rows[0]) != 4 {
+		return nil, nil, nil, fmt.Errorf("DuckDB のテーブル情報を読み取れませんでした")
 	}
+	preMetric = make(map[TableName]bool)
 	for _, row := range rows[1:] {
 		name, err := ParseTableName(row[0] + "." + row[1])
 		if err != nil {
 			continue
 		}
+		preMetric[name] = row[3] == "1"
 		if row[2] == "1" {
 			observed = append(observed, name)
 		} else {
@@ -43,7 +46,7 @@ ORDER BY table_schema, table_name`)
 	if len(historical) == 0 && len(observed) > 1 {
 		historical = observed
 	}
-	return historical, observed, nil
+	return historical, observed, preMetric, nil
 }
 
 // LatestHistoricalEnd finds the newest completed cutoff shared by all durations.
