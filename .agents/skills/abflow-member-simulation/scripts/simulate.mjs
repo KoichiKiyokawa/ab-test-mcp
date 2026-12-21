@@ -17,7 +17,7 @@ function scenario(file) {
     }
   }
   fields(s, ["role", "placement", "goal", "population", "metric"],
-    ["id", "days", "a", "b", "cuped", "kpi", "retention", "limit"]);
+    ["id", "days", "a", "b", "cuped", "kpi", "retention", "limit", "non_inferiority_margin"]);
   assert(Number.isSafeInteger(s.id) && s.id > 0, "id");
   assert.match(s.placement, /^[a-z0-9-]+$/);
   assert([7, 14, 21].includes(s.days), "days");
@@ -38,6 +38,12 @@ function scenario(file) {
     assert(Number.isFinite(s.limit) && s.limit >= 0 && s.limit <= 100, "limit");
   } else {
     assert(!("retention" in s || "limit" in s), "継続率以外には retention と limit は使えません。");
+  }
+  const isBinary = s.metric !== "売上（対象ユーザー1人あたり）" && s.kpi?.metric_type !== "mean";
+  if ("non_inferiority_margin" in s) {
+    assert(typeof s.non_inferiority_margin === "number" && Number.isFinite(s.non_inferiority_margin) &&
+      s.non_inferiority_margin > 0 && (!isBinary || s.non_inferiority_margin < 100),
+      "non_inferiority_margin");
   }
   return s;
 }
@@ -65,8 +71,13 @@ async function run(call, clock) {
     const kpi = await call("ab_kpi_add", s.kpi, [{ action: "この内容でKPIを保存する" }]);
     assert.equal(kpi.name, s.metric);
   }
-  const answers = [{ goal: s.goal }, { metric: s.metric }];
+  const nonInferiority = "non_inferiority_margin" in s;
+  const answers = [
+    nonInferiority ? { goal: s.goal, test_type: "悪化していないことを確認する（非劣性検定）" } : { goal: s.goal },
+    { metric: s.metric },
+  ];
   if (s.retention) answers.push({ event: s.retention, max_sales_decline_percent: s.limit });
+  if (nonInferiority) answers.push({ non_inferiority_margin: s.non_inferiority_margin });
   answers.push({ duration: "詳細設定を変更する" }, { population: s.population },
     { duration: s.days + "日" }, { action: "この内容で登録する" });
   const { plan, status } = await call("ab_register", { database: db.file }, answers);
@@ -81,6 +92,14 @@ async function run(call, clock) {
   assert.equal(plan.look2_days, s.days);
   assert.equal(plan.population, s.population);
   assert.equal(!!plan.use_cuped, s.cuped ?? false);
+  if (nonInferiority) {
+    const expectedMargin = plan.metric_type === "binary" ? s.non_inferiority_margin / 100 : s.non_inferiority_margin;
+    assert(Number.isFinite(plan.non_inferiority_margin) &&
+      Math.abs(plan.non_inferiority_margin - expectedMargin) <= 1e-12 * expectedMargin,
+      "non_inferiority_margin");
+  } else {
+    assert.equal(plan.non_inferiority_margin, undefined);
+  }
   evidence.plan = plan;
   evidence.status = status;
   save();
@@ -99,6 +118,7 @@ async function run(call, clock) {
       assert.equal(result.comparisons?.length ?? 0, 0, "候補選定に使った過去データで効果検定を行っています。");
     } else if (result.outcome !== "STOPPED") {
       db.verifyDaily(result);
+      if (nonInferiority) assert.equal(result.best_group, undefined, "非劣性検定では best_group を設定しません。");
     }
     return result.outcome;
   }
