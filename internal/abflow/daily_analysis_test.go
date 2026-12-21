@@ -41,6 +41,27 @@ func TestDailyEffectAndChart(t *testing.T) {
 			t.Errorf("missing %q", want)
 		}
 	}
+	beforeDetails, _, ok := strings.Cut(body, "<summary>実験計画と検定の詳細</summary>")
+	if !ok {
+		t.Fatal("details summary missing")
+	}
+	_, dailyVisible, ok := strings.Cut(beforeDetails, "<h2>日別の差</h2>")
+	if !ok {
+		t.Fatal("daily section missing")
+	}
+	dailyVisible, _, ok = strings.Cut(dailyVisible, `<details class="daily-data">`)
+	if !ok {
+		t.Fatal("daily data details missing")
+	}
+	for _, want := range []string{"日別の差や特定の日を除いた値", "傾向の確認用", "追加の検定や勝敗判定には使いません"} {
+		if !strings.Contains(dailyVisible, want) {
+			t.Errorf("daily visible section missing %q: %s", want, dailyVisible)
+		}
+	}
+	beforeFooter, footer, ok := strings.Cut(body, "<footer>")
+	if !ok || strings.Contains(beforeFooter, "合成データ") || !strings.Contains(footer, "合成データ") {
+		t.Fatal("合成データの注記は末尾のみに表示してください")
+	}
 	r.Daily[1].Counts = []int{0, 307}
 	plot, err := buildDailyPlot(p, r)
 	if err != nil || len(plot.Lines) != 1 || plot.Days[1].HasValue {
