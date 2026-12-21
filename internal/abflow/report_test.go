@@ -168,3 +168,101 @@ func TestReportPlannedDetectableEffect(t *testing.T) {
 		}
 	}
 }
+
+func TestReportResultsDataLabels(t *testing.T) {
+	base := sampleDraft(time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)).Plan()
+	base.Groups = 2
+	base.Sequential = newSequentialDesign(1)
+
+	cases := []struct {
+		name         string
+		metricType   MetricType
+		means        []float64
+		cuped        *CUPEDReport
+		wantHeader   string
+		wantLabel    string
+		wantAdjusted string
+		avoidLabel   string
+	}{
+		{
+			name:         "mean_with_cuped",
+			metricType:   MetricMean,
+			means:        []float64{200, 220},
+			cuped:        &CUPEDReport{AdjustedMeans: []float64{205, 218}, VarianceReduction: .1},
+			wantHeader:   `<th scope="col">調整前の平均</th>`,
+			wantLabel:    `<td data-label="調整前の平均">`,
+			wantAdjusted: `<td data-label="調整後の平均">`,
+			avoidLabel:   `<td data-label="平均">`,
+		},
+		{
+			name:         "binary_with_cuped",
+			metricType:   MetricBinary,
+			means:        []float64{.20, .25},
+			cuped:        &CUPEDReport{AdjustedMeans: []float64{.21, .26}, VarianceReduction: .1},
+			wantHeader:   `<th scope="col">調整前の割合</th>`,
+			wantLabel:    `<td data-label="調整前の割合">`,
+			wantAdjusted: `<td data-label="調整後の割合">`,
+			avoidLabel:   `<td data-label="割合">`,
+		},
+		{
+			name:       "mean_without_cuped",
+			metricType: MetricMean,
+			means:      []float64{200, 220},
+			wantHeader: `<th scope="col">平均</th>`,
+			wantLabel:  `<td data-label="平均">`,
+			avoidLabel: `<td data-label="調整前の平均">`,
+		},
+		{
+			name:       "binary_without_cuped",
+			metricType: MetricBinary,
+			means:      []float64{.20, .25},
+			wantHeader: `<th scope="col">割合</th>`,
+			wantLabel:  `<td data-label="割合">`,
+			avoidLabel: `<td data-label="調整前の割合">`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := base
+			p.MetricType = tc.metricType
+			r := Report{
+				Stage:       AnalysisLook2,
+				Outcome:     OutcomeComplete,
+				Counts:      []int{100, 100},
+				Means:       tc.means,
+				CUPED:       tc.cuped,
+				Alpha:       p.Sequential.FinalAlpha,
+				Comparisons: []Comparison{{A: 0, B: 1, Difference: tc.means[1] - tc.means[0], P: .2, Lower: -1, Upper: 1}},
+			}
+			page, err := buildReport(State{Plan: p, Status: StatusComplete, Reports: []Report{r}}, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var buf bytes.Buffer
+			if err := reportTemplate.Execute(&buf, page); err != nil {
+				t.Fatal(err)
+			}
+			out := buf.String()
+			_, table, ok := strings.Cut(out, `<table class="results`)
+			if !ok {
+				t.Fatal("results table missing")
+			}
+			table, _, _ = strings.Cut(table, "</table>")
+			if !strings.Contains(table, tc.wantHeader) {
+				t.Errorf("missing header %q in:\n%s", tc.wantHeader, table)
+			}
+			if got := strings.Count(table, tc.wantLabel); got != len(r.Counts) {
+				t.Errorf("got %d occurrences of %q, want %d in:\n%s", got, tc.wantLabel, len(r.Counts), table)
+			}
+			if tc.wantAdjusted != "" {
+				if got := strings.Count(table, tc.wantAdjusted); got != len(r.Counts) {
+					t.Errorf("got %d occurrences of %q, want %d in:\n%s", got, tc.wantAdjusted, len(r.Counts), table)
+				}
+			}
+			if strings.Contains(table, tc.avoidLabel) {
+				t.Errorf("unexpected %q in:\n%s", tc.avoidLabel, table)
+			}
+		})
+	}
+}
