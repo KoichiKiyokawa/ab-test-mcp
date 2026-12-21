@@ -78,14 +78,33 @@ export function ProductPhoto(props: { product: Product; decorative?: boolean }) 
     role={props.decorative ? undefined : "img"} aria-label={props.decorative ? undefined : props.product.name} />;
 }
 
-export function ProductCard(props: { product: Product }) {
+export function ProductCard(props: { product: Product; showDiscoveryMeta?: boolean }) {
   const shop = useShop();
+  const stock = () => shop.inventory(props.product);
+  const remainingForFreeShipping = () => Math.max(0, freeShippingAt - props.product.price);
+  const stockLabel = () => {
+    const count = stock();
+    if (count <= 0) return "在庫なし";
+    if (count <= 5) return `残り${count}点`;
+    return "在庫あり";
+  };
   return (
     <article class="product-card">
       <a href={`/products/${props.product.id}`}>
         <ProductPhoto product={props.product} decorative />
         <h3>{props.product.name}</h3>
-        <p>{yen(props.product.price)} <Show when={!shop.inventory(props.product)}><span class="out-of-stock">在庫なし</span></Show></p>
+        <p>
+          {yen(props.product.price)}{" "}
+          <Show when={!stock() && !props.showDiscoveryMeta}><span class="out-of-stock">在庫なし</span></Show>
+        </p>
+        <Show when={props.showDiscoveryMeta}>
+          <div class="product-discovery-meta">
+            <span class={stock() <= 5 ? "stock-badge stock-badge-low" : "stock-badge"}>{stockLabel()}</span>
+            <span class="shipping-cue">
+              {remainingForFreeShipping() === 0 ? "送料無料対象" : `あと${yen(remainingForFreeShipping())}で送料無料`}
+            </span>
+          </div>
+        </Show>
       </a>
     </article>
   );
