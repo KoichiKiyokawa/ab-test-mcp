@@ -88,7 +88,7 @@ type reportPage struct {
 	Phase, Title, Explanation, Guardrail                string
 	Start, Cutoff, End, Schedule                        string
 	Confidence, Adjustment, DetectableEffect            string
-	NonInferiorityMargin                                string
+	NonInferiorityMargin, SalesGuardrail                string
 	Lead, Change, PairNote                              string
 	Synthetic, Binary, Adjusted, Early, NonInferiority  bool
 	Groups                                              []groupRow
@@ -125,7 +125,6 @@ func (v *reportPage) describe(st State, r Report) {
 		v.AA = &d
 		v.Phase, v.Title, v.Explanation = "開始前に停止", d.Title, aaScope
 		v.Method, v.Design = "事前確認（A/A）", aaNoRetry
-		v.Guardrail = ""
 		v.HistoricalGroups = r.historicalGroups(p)
 	case StatusStopped:
 		v.Phase, v.Title = "検定を停止", "割り付けた人数の比率が計画と異なります"
@@ -146,6 +145,9 @@ func (v *reportPage) describe(st State, r Report) {
 		case p.SalesGuardrail != nil || r.SalesGuardrail != nil:
 			v.Title = "売上を確認するまで採用判断を保留します"
 			v.Explanation = strings.TrimSuffix(v.PairNote, "採用判断は保留です。")
+			if len(v.Pairs) == 1 {
+				v.Explanation = v.Pairs[0].Finding + v.Explanation
+			}
 		case p.IsNonInferiority():
 			v.describeNonInferiority(p, r)
 		case p.Groups == 2 && !r.Comparisons[0].Significant:
@@ -402,9 +404,6 @@ func buildReport(st State, synthetic bool) (reportPage, error) {
 	if p.Groups > 2 {
 		v.Design += fmt.Sprintf(" 計画した%d通りの比較による多重性を補正しています。", p.Pairs())
 	}
-	if p.SalesGuardrail != nil && st.Status != StatusComplete {
-		v.Guardrail = fmt.Sprintf("現行版と比べた対象者1人あたりの売上の減少率が%g%%以内か、採用前に別途確認してください。", p.SalesGuardrail.MaxDeclinePercent)
-	}
 	var last Report
 	for i, r := range st.Reports {
 		last = r
@@ -446,11 +445,18 @@ func buildReport(st State, synthetic bool) (reportPage, error) {
 		}
 		v.Steps = append(v.Steps, step)
 	}
+	guardrail := cmp.Or(p.SalesGuardrail, last.SalesGuardrail)
+	if guardrail != nil {
+		v.SalesGuardrail = fmt.Sprintf("対象者1人あたりの売上の減少率が現行版比で%g%%以内か、採用前に別途確認", guardrail.MaxDeclinePercent)
+		if st.Status == StatusLook1Done {
+			v.Guardrail = v.SalesGuardrail + "してください。"
+		}
+	}
 	if st.Status == StatusComplete || st.Status == StatusLook1Done {
 		if st.Status == StatusLook1Done {
 			v.PairNote = "中間判定の結果です。採用判断は保留し、本分析まで実験を続けます。"
-		} else if g := cmp.Or(p.SalesGuardrail, last.SalesGuardrail); g != nil {
-			v.PairNote = fmt.Sprintf("対象者1人あたりの売上の減少率が現行版比で%g%%以内かは未確認です。採用判断は保留です。", g.MaxDeclinePercent)
+		} else if guardrail != nil {
+			v.PairNote = fmt.Sprintf("対象者1人あたりの売上の減少率が現行版比で%g%%以内かは未確認です。採用判断は保留です。", guardrail.MaxDeclinePercent)
 		}
 		if !last.Cutoff.IsZero() {
 			v.Cutoff = DisplayTime(last.Cutoff)
