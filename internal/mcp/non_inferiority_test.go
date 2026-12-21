@@ -54,7 +54,7 @@ func TestRegistrationNonInferiorityFlow(t *testing.T) {
 		}
 	}
 
-	// Choose duration -> plan confirmation shows non-inferiority and one-sided 2.5%.
+	// Choose duration -> plan confirmation shows non-inferiority and one-sided 5% disclosures.
 	planForm := answer(`{"duration":"7日"}`)
 	planMsg := planForm["message"].(string)
 	for _, want := range []string{
@@ -62,6 +62,9 @@ func TestRegistrationNonInferiorityFlow(t *testing.T) {
 		"全体で片側5%",
 		"片側 p 値の上限",
 		"中間で非劣性が有意なら",
+		"片側2.5%ではなく合計5%",
+		"(1 − 2α)",
+		"約91.5%相当",
 	} {
 		if !strings.Contains(planMsg, want) {
 			t.Errorf("missing %q in plan message: %s", want, planMsg)
@@ -167,5 +170,85 @@ func TestRegistrationNonInferiorityFromStart(t *testing.T) {
 	}
 	if !strings.Contains(marginForm2["message"].(string), "非劣性マージン") {
 		t.Fatalf("expected margin prompt when non_inferiority arg is true: %s", marginForm2["message"])
+	}
+}
+
+func TestRegistrationNonInferiorityDisclosures(t *testing.T) {
+	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	s := abflow.Store{Dir: t.TempDir(), Query: mockQuery, Now: func() time.Time { return now }}
+
+	// Mean metric margin form discloses unit, one-sided 5% (not 2.5%), and CI level.
+	var rMean registration
+	if _, err := rMean.start(s, registerArgs{Goal: "基盤移行で売上を下げない", Database: "/tmp/test.duckdb", NonInferiority: true}); err != nil {
+		t.Fatal(err)
+	}
+	meanForm, err := rMean.collect(s, json.RawMessage(`{"metric":"売上（対象ユーザー1人あたり）"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	meanMsg := meanForm["message"].(string)
+	for _, want := range []string{
+		"指標と同じ単位",
+		"片側2.5%ではなく合計5%",
+		"(1 − 2α)",
+		"約91.5%相当",
+	} {
+		if !strings.Contains(meanMsg, want) {
+			t.Errorf("missing %q in mean margin form: %s", want, meanMsg)
+		}
+	}
+	if strings.Contains(meanMsg, "ポイント（絶対差") {
+		t.Errorf("unexpected binary unit guidance in mean margin form: %s", meanMsg)
+	}
+
+	// Binary metric margin form discloses percentage-point (absolute difference) unit,
+	// one-sided 5% (not 2.5%), and CI level.
+	var rBin registration
+	if _, err := rBin.start(s, registerArgs{Goal: "UI刷新で購入率を下げない", Database: "/tmp/test.duckdb", NonInferiority: true}); err != nil {
+		t.Fatal(err)
+	}
+	binForm, err := rBin.collect(s, json.RawMessage(`{"metric":"購入率"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	binMsg := binForm["message"].(string)
+	for _, want := range []string{
+		"ポイント（絶対差",
+		"22%→17%",
+		"片側2.5%ではなく合計5%",
+		"(1 − 2α)",
+		"約91.5%相当",
+	} {
+		if !strings.Contains(binMsg, want) {
+			t.Errorf("missing %q in binary margin form: %s", want, binMsg)
+		}
+	}
+	if strings.Contains(binMsg, "指標と同じ単位") {
+		t.Errorf("unexpected mean unit guidance in binary margin form: %s", binMsg)
+	}
+
+	// 3-group non-inferiority confirmation screen also shows consistent disclosure.
+	answer := func(r *registration, input string) obj {
+		t.Helper()
+		form, err := r.collect(s, json.RawMessage(input))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return form
+	}
+	answer(&rMean, `{"non_inferiority_margin":0.5}`)
+	answer(&rMean, `{"duration":"詳細設定を変更する"}`)
+	answer(&rMean, `{"groups":3,"comparison":"現行版と各変更版を比較","non_inferiority_margin":0.5}`)
+	plan3 := answer(&rMean, `{"duration":"7日"}`)
+	plan3Msg := plan3["message"].(string)
+	for _, want := range []string{
+		"比較は2通り",
+		"片側2.5%ではなく合計5%",
+		"(1 − 2α)",
+		"約91.5%相当",
+	} {
+		if !strings.Contains(plan3Msg, want) {
+			t.Errorf("missing %q in 3-group plan confirmation: %s", want, plan3Msg)
+		}
 	}
 }
