@@ -1,6 +1,7 @@
 import { useLocation, useNavigate } from "@solidjs/router";
-import { createSignal, For, Show } from "solid-js";
-import { freeShippingAt, shippingFee, yen } from "./catalog";
+import { createMemo, createSignal, For, Loading, Show } from "solid-js";
+import { getGroup } from "./assignment";
+import { categories, categoryName, freeShippingAt, products, shippingFee, type Product, yen } from "./catalog";
 import { demoMember, paymentMethods, type Order, useShop } from "./shop";
 import { Breadcrumbs, EmptyState, Field, Icon, ProductPhoto } from "./ui";
 
@@ -141,6 +142,86 @@ function Receipt(props: { order: Order }) {
   );
 }
 
+const completePlacement = "complete-next-picks";
+
+function pickNextProducts(order: Order, inventory: (product: Product) => number): Product[] {
+  const orderedIds = new Set(order.lines.map((line) => line.id));
+  const orderedCategories = new Set(
+    products.filter((product) => orderedIds.has(product.id)).map((product) => product.category),
+  );
+  const available = products.filter((product) => !orderedIds.has(product.id) && inventory(product) > 0);
+  const picks: Product[] = [];
+  const sameCategory = available.find((product) => orderedCategories.has(product.category));
+  if (sameCategory) picks.push(sameCategory);
+  for (const category of categories) {
+    if (picks.length >= 3) break;
+    if (orderedCategories.has(category.id)) continue;
+    const match = available.find((product) => product.category === category.id && !picks.includes(product));
+    if (match) picks.push(match);
+  }
+  for (const product of available) {
+    if (picks.length >= 3) break;
+    if (!picks.includes(product)) picks.push(product);
+  }
+  return picks;
+}
+
+function CompleteNextPicks(props: { order: Order }) {
+  const shop = useShop();
+  const group = createMemo(() => getGroup(completePlacement));
+  const picks = createMemo(() => pickNextProducts(props.order, shop.inventory));
+  const orderedCategories = createMemo(() => {
+    const orderedIds = new Set(props.order.lines.map((line) => line.id));
+    return new Set(products.filter((product) => orderedIds.has(product.id)).map((product) => product.category));
+  });
+
+  return (
+    <Loading>
+      <Show when={group() === 1}>
+        <section class="next-picks" aria-labelledby="complete-next-picks-heading">
+          <div class="next-picks-header">
+            <h2 id="complete-next-picks-heading">次のお買い物に</h2>
+            <p>今回ご注文いただいた道具とあわせて検討しやすい商品とカテゴリです。</p>
+          </div>
+          <Show when={picks().length > 0}>
+            <div class="next-picks-grid">
+              <For each={picks()}>{(product) => (
+                <article class="product-card next-pick-card">
+                  <a href={`/products/${product.id}`}>
+                    <ProductPhoto product={product} decorative />
+                    <span class="next-pick-category">{categoryName(product.category)}</span>
+                    <h3>{product.name}</h3>
+                    <p>{yen(product.price)}</p>
+                  </a>
+                </article>
+              )}</For>
+            </div>
+          </Show>
+          <div class="next-picks-categories">
+            <h3>カテゴリから次を探す</h3>
+            <div class="next-category-links">
+              <For each={categories}>{(category) => (
+                <a class="next-category-link" href={`/products?category=${category.id}`}>
+                  <div>
+                    <strong>{category.name}</strong>
+                    <span>{orderedCategories().has(category.id) ? "買い足しに" : category.description}</span>
+                  </div>
+                  <Icon name="arrow" />
+                </a>
+              )}</For>
+            </div>
+          </div>
+          <Show when={!shop.activeMember()}>
+            <p class="next-picks-member-note">
+              <a class="text-link" href="/signup">会員登録</a>すると、注文履歴から過去の購入内容とあわせて次の買い物を見つけやすくなります。
+            </p>
+          </Show>
+        </section>
+      </Show>
+    </Loading>
+  );
+}
+
 export function CompletePage() {
   const shop = useShop();
   const location = useLocation();
@@ -154,6 +235,7 @@ export function CompletePage() {
             <section class="order-summary"><h2>注文内容</h2><Receipt order={entry()} /></section>
             <div class="action-row"><a class="button button-primary" href="/products">買い物を続ける</a>
               <Show when={shop.activeMember()}><a class="button button-secondary" href="/account/orders">注文履歴を見る</a></Show></div>
+            <CompleteNextPicks order={entry()} />
           </>
         )}
       </Show>
