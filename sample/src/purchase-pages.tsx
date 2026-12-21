@@ -1,8 +1,11 @@
 import { useLocation, useNavigate } from "@solidjs/router";
-import { createSignal, For, Show } from "solid-js";
-import { freeShippingAt, shippingFee, yen } from "./catalog";
+import { createMemo, createSignal, For, Loading, Show } from "solid-js";
+import { getGroup } from "./assignment";
+import { freeShippingAt, products, shippingFee, type Product, yen } from "./catalog";
 import { demoMember, paymentMethods, type Order, useShop } from "./shop";
 import { Breadcrumbs, EmptyState, Field, Icon, ProductPhoto } from "./ui";
+
+const cartAddonPlacement = "cart-free-shipping-addon";
 
 function Totals(props: { subtotal: number; shipping: number }) {
   return (
@@ -14,8 +17,80 @@ function Totals(props: { subtotal: number; shipping: number }) {
   );
 }
 
+function CartFreeShippingAddon(props: { onAdd: (product: Product) => void }) {
+  const shop = useShop();
+  const group = createMemo(() => getGroup(cartAddonPlacement));
+  const remaining = createMemo(() => Math.max(0, freeShippingAt - shop.subtotal()));
+  const recommendations = createMemo(() => {
+    const need = remaining();
+    if (need <= 0) return [];
+    const available = products.filter((product) => shop.inventory(product) - shop.quantityOf(product.id) > 0);
+    const notInCart = available.filter((product) => shop.quantityOf(product.id) === 0);
+    const candidates = notInCart.length > 0 ? notInCart : available;
+    return [...candidates]
+      .sort((a, b) => {
+        const aCovers = a.price >= need ? 0 : 1;
+        const bCovers = b.price >= need ? 0 : 1;
+        if (aCovers !== bCovers) return aCovers - bCovers;
+        return a.price - b.price;
+      })
+      .slice(0, 3);
+  });
+
+  return (
+    <Loading>
+      <Show when={group() === 1 && recommendations().length > 0}>
+        <section class="cart-addon" aria-label="送料無料に向けた買い足しおすすめ">
+          <div class="cart-addon-header">
+            <h2>あと {yen(remaining())} で送料無料・買い足しにおすすめ</h2>
+            <p class="cart-addon-lead">この画面からそのままカートに追加できます。</p>
+          </div>
+          <div class="cart-addon-grid">
+            <For each={recommendations()}>{(product) => (
+              <article class="cart-addon-card">
+                <a class="cart-addon-photo" href={`/products/${product.id}`} tabindex="-1" aria-hidden="true">
+                  <ProductPhoto product={product} decorative />
+                </a>
+                <div class="cart-addon-body">
+                  <a class="cart-addon-name" href={`/products/${product.id}`}>{product.name}</a>
+                  <p class="cart-addon-price">
+                    <span>{yen(product.price)}</span>
+                    <Show when={product.price >= remaining()}>
+                      <span class="cart-addon-badge">これで送料無料</span>
+                    </Show>
+                  </p>
+                  <button
+                    class="button button-secondary cart-addon-button"
+                    type="button"
+                    aria-label={`${product.name}をカートに追加`}
+                    onClick={() => props.onAdd(product)}
+                  >
+                    カートに追加
+                  </button>
+                </div>
+              </article>
+            )}</For>
+          </div>
+        </section>
+      </Show>
+    </Loading>
+  );
+}
+
 export function CartPage() {
   const shop = useShop();
+  const [addonNotice, setAddonNotice] = createSignal("");
+
+  function addRecommended(product: Product) {
+    const current = shop.quantityOf(product.id);
+    if (current >= shop.inventory(product)) return;
+    const left = freeShippingAt - (shop.subtotal() + product.price);
+    shop.setQuantity(product, current + 1);
+    setAddonNotice(left <= 0
+      ? `${product.name}をカートに追加しました。送料無料の対象になりました。`
+      : `${product.name}をカートに追加しました。送料無料まであと ${yen(left)} です。`);
+  }
+
   return (
     <div class="page-shell content-page">
       <Breadcrumbs current="カート" /><h1>カート</h1>
@@ -40,6 +115,12 @@ export function CartPage() {
                 <strong class="cart-line-total">{yen(product.price * quantity)}</strong>
               </article>
             )}</For>
+            <Show when={addonNotice()}>
+              <p class="cart-notice" role="status">{addonNotice()}</p>
+            </Show>
+            <Show when={shop.subtotal() < freeShippingAt}>
+              <CartFreeShippingAddon onAdd={addRecommended} />
+            </Show>
             <a class="text-link" href="/products">買い物を続ける</a>
           </section>
           <aside class="order-summary" aria-label="注文の概要">

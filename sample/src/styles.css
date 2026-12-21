@@ -125,6 +125,18 @@ input[type="checkbox"] { accent-color: var(--green); width: 17px; height: 17px; 
 .stepper span { min-width: 25px; text-align: center; }
 .text-button { text-decoration: underline; text-underline-offset: .2em; color: var(--green); font-size: 13px; padding: 8px; }
 .cart-list > .text-link { display: inline-block; margin-top: 15px; }
+.cart-addon { margin-top: 22px; padding: 18px; border-radius: 6px; background: #f4f5ee; border: 1px solid var(--line); }
+.cart-addon-header h2 { font-size: 16px; color: var(--green); }
+.cart-addon-lead { margin-top: 4px; font-size: 13px; color: var(--muted); }
+.cart-addon-grid { margin-top: 14px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.cart-addon-card { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 5px; background: #fffefa; border: 1px solid var(--line); }
+.cart-addon-photo { display: block; }
+.cart-addon-body { display: flex; flex-direction: column; gap: 6px; flex: 1; }
+.cart-addon-name { font-size: 13px; font-weight: 650; line-height: 1.4; }
+.cart-addon-name:hover { text-decoration: underline; }
+.cart-addon-price { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+.cart-addon-badge { display: inline-block; padding: 1px 6px; border-radius: 3px; background: var(--soft); color: var(--green); font-size: 11px; font-weight: 650; }
+.cart-addon-button { margin-top: auto; min-height: 36px; padding: 6px 10px; font-size: 12px; width: 100%; }
 .order-summary { background: #f0f0e8; border: 1px solid var(--line); padding: clamp(16px, 3vw, 24px); border-radius: 5px; }
 .order-summary h2, .form-section h2 { font-size: 18px; margin-bottom: 12px; }
 .totals { display: grid; gap: 9px; font-size: 14px; }
@@ -188,4 +200,7 @@ input[type="checkbox"] { accent-color: var(--green); width: 17px; height: 17px; 
   .product-detail { gap: 14px; margin-top: 13px; }
   .cart-row { grid-template-columns: 64px minmax(0, 1fr) auto; gap: 8px; }
   .cart-line-total { font-size: 13px; }
+  .cart-addon { padding: 14px; }
+  .cart-addon-grid { grid-template-columns: minmax(0, 1fr); }
+  .cart-addon-card { display: grid; grid-template-columns: 72px minmax(0, 1fr); align-items: center; gap: 12px; }
 }
