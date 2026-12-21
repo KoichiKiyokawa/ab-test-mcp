@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	"abflow/internal/stats"
 )
@@ -119,10 +120,15 @@ func (a DailyAnalysis) describe(p Plan, total float64, adjusted, supported bool)
 		fmt.Fprintf(&b, "片方または両方の群に対象者がいない%d日間は比較していません。", len(a.Differences)-n)
 	}
 	dayName := func(d int) string {
+		name := fmt.Sprintf("%d日目", d)
 		if d == 1 {
-			return "初日"
+			name = "初日"
 		}
-		return fmt.Sprintf("%d日目", d)
+		if p.Start.IsZero() {
+			return name
+		}
+		date := p.Start.Add(time.Duration(d-1) * 24 * time.Hour).Local().Format("1/2")
+		return fmt.Sprintf("%s（%s）", name, date)
 	}
 	switch {
 	case len(a.PeakDays) == 1:

@@ -38,7 +38,8 @@ func TestDailyEffectAndChart(t *testing.T) {
 	if strings.Count(body, "<circle ") != 4 || strings.Count(body, `class="segment"`) != 3 || strings.Contains(body, "ZgotmplZ") {
 		t.Fatal("expected exactly four observations and three connecting lines")
 	}
-	for _, want := range []string{`class="zero"`, "-9.48", "-2.09", "考察", "初日", "日別の差", "B − A（ポイント）"} {
+	day1 := p.Start.Local().Format("1/2")
+	for _, want := range []string{`class="zero"`, "-9.48", "-2.09", "考察", "初日（" + day1 + "）", "日別の差", "B − A（ポイント）"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("missing %q", want)
 		}
@@ -84,6 +85,10 @@ func TestDailyInfluenceIsSeparateFromLargestDailyRate(t *testing.T) {
 	a := analyzeDays(p, r)
 	if a.PeakDays[0] != 1 || a.InfluenceDay != 2 || !strings.Contains(a.Commentary, "逆") {
 		t.Fatal(a)
+	}
+	if !strings.Contains(a.Commentary, "初日です（") || !strings.Contains(a.Commentary, "2日目の記録を除くと、") ||
+		strings.Contains(a.Commentary, "初日（") || strings.Contains(a.Commentary, "2日目（") {
+		t.Fatalf("unexpected date suffix for zero Start: %q", a.Commentary)
 	}
 	r.Daily[1].Means = []float64{0, 1}
 	for i := range r.Daily {
@@ -242,5 +247,88 @@ func TestDailyPlotXAxisLabels(t *testing.T) {
 	}
 	if got := strings.Count(body, `class="wide"`); got != 3 {
 		t.Errorf("14-day SVG wide-only X-axis labels: got %d, want 3", got)
+	}
+}
+
+func TestDailyCommentaryDates(t *testing.T) {
+	p := sampleDraft(time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)).Plan()
+	p.Groups, p.MetricType, p.Direction = 2, MetricBinary, DirectionHigher
+	p.Sequential = newSequentialDesign(1)
+	p.Metric = "購入率"
+
+	dayDate := func(d int) string {
+		return p.Start.Add(time.Duration(d-1) * 24 * time.Hour).Local().Format("1/2")
+	}
+
+	makeReport := func(peakDay int) Report {
+		daily := []DailyPoint{
+			{Day: 1, Counts: []int{10, 10}, Means: []float64{.2, .3}, Without: []float64{.2, .29}},
+			{Day: 2, Counts: []int{100, 100}, Means: []float64{.10, .29}, Without: []float64{.10, .01}},
+			{Day: 3, Counts: []int{10, 10}, Means: []float64{.2, .3}, Without: []float64{.2, .29}},
+			{Day: 4, Counts: []int{10, 10}, Means: []float64{.2, .25}, Without: []float64{.2, .29}},
+		}
+		daily[peakDay-1].Means = []float64{1, 0}
+		return Report{
+			Stage:       AnalysisLook1,
+			Outcome:     OutcomeComplete,
+			Alpha:       p.Sequential.InterimAlpha,
+			Counts:      []int{130, 130},
+			Means:       []float64{.2, .3},
+			BestGroup:   new(GroupID(1)),
+			Comparisons: []Comparison{{A: 0, B: 1, Difference: .1, Significant: true}},
+			Daily:       daily,
+		}
+	}
+
+	for _, tc := range []struct {
+		peakDay  int
+		wantPeak string
+	}{
+		{peakDay: 1, wantPeak: "初日（" + dayDate(1) + "）"},
+		{peakDay: 3, wantPeak: "3日目（" + dayDate(3) + "）"},
+	} {
+		r := makeReport(tc.peakDay)
+		a := analyzeDays(p, r)
+		wantInfluence := "2日目（" + dayDate(2) + "）"
+		if a == nil || a.PeakDays[0] != tc.peakDay || a.InfluenceDay != 2 {
+			t.Fatalf("peakDay=%d: unexpected analysis %+v", tc.peakDay, a)
+		}
+		for _, want := range []string{tc.wantPeak + "です（", wantInfluence + "の記録を除くと、"} {
+			if !strings.Contains(a.Commentary, want) {
+				t.Errorf("peakDay=%d: commentary %q missing %q", tc.peakDay, a.Commentary, want)
+			}
+		}
+
+		page, err := buildReport(State{Plan: p, Status: StatusComplete, Reports: []Report{r}}, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if page.Plot.Days[tc.peakDay-1].Date != dayDate(tc.peakDay) || page.Plot.Days[1].Date != dayDate(2) {
+			t.Fatalf("plot dates mismatch: %+v", page.Plot.Days)
+		}
+		var out strings.Builder
+		if err = reportTemplate.Execute(&out, page); err != nil {
+			t.Fatal(err)
+		}
+		body := out.String()
+		for _, want := range []string{tc.wantPeak + "です（", wantInfluence + "の記録を除くと、"} {
+			if !strings.Contains(body, want) {
+				t.Errorf("peakDay=%d: report.html missing %q", tc.peakDay, want)
+			}
+		}
+
+		zeroPlan := p
+		zeroPlan.Start = time.Time{}
+		zeroAnalysis := analyzeDays(zeroPlan, r)
+		wantZeroPeak := "初日"
+		if tc.peakDay > 1 {
+			wantZeroPeak = "3日目"
+		}
+		if !strings.Contains(zeroAnalysis.Commentary, wantZeroPeak+"です（") ||
+			!strings.Contains(zeroAnalysis.Commentary, "2日目の記録を除くと、") ||
+			strings.Contains(zeroAnalysis.Commentary, wantZeroPeak+"（") ||
+			strings.Contains(zeroAnalysis.Commentary, "2日目（") {
+			t.Errorf("peakDay=%d: unexpected zero-Start commentary %q", tc.peakDay, zeroAnalysis.Commentary)
+		}
 	}
 }
