@@ -57,6 +57,47 @@ func dayMean(d DailyPoint, group int, binary bool) string {
 	return fmt.Sprintf("%.6g（%d人）", d.Means[group], n)
 }
 
+// dailyAxisLabels selects always-visible (narrow) and wide-only X-axis date ticks.
+// Narrow ticks are a subset of wide ticks, and neither set places adjacent labels
+// once the axis is crowded (days > 4 for narrow, days > 7 for wide).
+func dailyAxisLabels(days int) (label, wide []bool) {
+	label = make([]bool, days)
+	wide = make([]bool, days)
+	if days <= 4 {
+		for i := range days {
+			label[i] = true
+		}
+		return label, wide
+	}
+	var narrow []int
+	if days <= 6 {
+		narrow = []int{0, (days - 1) / 2, days - 1}
+	} else {
+		narrow = []int{
+			0,
+			int(math.Round(float64(days-1) / 3)),
+			int(math.Round(2 * float64(days-1) / 3)),
+			days - 1,
+		}
+	}
+	for _, i := range narrow {
+		label[i] = true
+	}
+	if days <= 7 {
+		for i := range days {
+			wide[i] = !label[i]
+		}
+		return label, wide
+	}
+	for j := range len(narrow) - 1 {
+		if narrow[j+1]-narrow[j] >= 4 {
+			mid := int(math.Round(float64(2*j+1) * float64(days-1) / 6))
+			wide[mid] = true
+		}
+	}
+	return label, wide
+}
+
 func buildDailyPlot(p Plan, r Report) (*dailyPlot, error) {
 	if len(r.Daily) == 0 {
 		return nil, nil
@@ -98,13 +139,14 @@ func buildDailyPlot(p Plan, r Report) (*dailyPlot, error) {
 		}
 		plot.Ticks = append(plot.Ticks, dailyTick{Y: y(value), Label: strconv.FormatFloat(value, 'g', 4, 64), Zero: zero})
 	}
+	labels, wide := dailyAxisLabels(days)
 	for i, d := range r.Daily {
 		date := p.Start.Add(time.Duration(i) * 24 * time.Hour).Local()
 		m := dailyMark{
 			Day: i + 1, Date: date.Format("1/2"), X: 6 + 88*float64(i)/float64(days-1),
 			A: dayMean(d, 0, b), B: dayMean(d, 1, b), Delta: "—",
-			Label: days <= 4 || i == 0 || i == days-1 || i == int(math.Round(float64(days-1)/3)) || i == int(math.Round(2*float64(days-1)/3)),
-			Wide:  days <= 7 || i%2 == 0 && i > 1 && i < days-2,
+			Label: labels[i],
+			Wide:  wide[i],
 		}
 		if d.Counts[0] < 0 || d.Counts[1] < 0 {
 			return nil, fmt.Errorf("日別の対象者数が不正です")
