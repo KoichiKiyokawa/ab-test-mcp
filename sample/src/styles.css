@@ -110,6 +110,18 @@ input[type="checkbox"] { accent-color: var(--green); width: 17px; height: 17px; 
 .product-specs { border-top: 1px solid var(--line); margin-top: 16px; font-size: 13px; }
 .product-specs div, .receipt-meta div { display: grid; grid-template-columns: 95px 1fr; gap: 10px; padding-block: 10px; border-bottom: 1px solid var(--line); }
 .product-specs dt, .receipt-meta dt { color: var(--muted); }
+.purchase-panel { margin-top: 20px; padding: 16px 18px; background: #fffefa; border: 1px solid var(--line); border-radius: 6px; }
+.purchase-meta { display: grid; gap: 8px; padding-bottom: 14px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.purchase-meta div { display: grid; grid-template-columns: 56px 1fr; gap: 10px; align-items: baseline; }
+.purchase-meta dt { color: var(--muted); }
+.purchase-meta dd { margin: 0; }
+.purchase-meta-stock { color: var(--green); font-weight: 650; }
+.purchase-meta-stock.is-out { color: var(--muted); }
+.purchase-panel .add-to-cart { margin-top: 14px; }
+.purchase-panel .cart-notice { margin-bottom: 0; }
+.product-specs-section { margin-top: 20px; }
+.product-specs-heading { font-size: 13px; font-weight: 650; color: var(--muted); letter-spacing: .04em; }
+.product-specs-section .product-specs { margin-top: 8px; }
 
 .purchase-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 350px); gap: clamp(24px, 5vw, 60px); align-items: start; }
 .cart-row { display: grid; grid-template-columns: 96px minmax(0, 1fr) auto; gap: 15px; align-items: start; padding: 16px 0; border-bottom: 1px solid var(--line); }

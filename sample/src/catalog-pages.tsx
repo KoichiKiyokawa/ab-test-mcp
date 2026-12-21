@@ -1,7 +1,7 @@
 import { useLocation, useNavigate, useParams } from "@solidjs/router";
 import { createMemo, createSignal, For, Loading, Show } from "solid-js";
-import { getHomeGroup } from "./assignment";
-import { categories, categoryName, findProduct, products, type Product, yen } from "./catalog";
+import { getHomeGroup, getProductDetailGroup } from "./assignment";
+import { categories, categoryName, findProduct, freeShippingAt, products, type Product, shippingFee, yen } from "./catalog";
 import { useShop } from "./shop";
 import { Breadcrumbs, EmptyState, Icon, ProductCard, ProductPhoto } from "./ui";
 
@@ -108,9 +108,11 @@ export function ProductPage() {
 
 function ProductDetail(props: { product: Product }) {
   const shop = useShop();
+  const group = createMemo(getProductDetailGroup);
   const [quantity, setQuantity] = createSignal(1);
   const [notice, setNotice] = createSignal("");
-  const available = () => Math.max(0, shop.inventory(props.product) - shop.quantityOf(props.product.id));
+  const stock = () => shop.inventory(props.product);
+  const available = () => Math.max(0, stock() - shop.quantityOf(props.product.id));
 
   function addToCart() {
     const count = Math.min(quantity(), available());
@@ -119,6 +121,20 @@ function ProductDetail(props: { product: Product }) {
     setNotice(`${count}点をカートに入れました。`);
     setQuantity(1);
   }
+
+  const purchaseControls = () => (
+    <>
+      <div class="add-to-cart">
+        <label class="quantity-picker"><span id="product-quantity">数量</span><select aria-labelledby="product-quantity" value={quantity()} disabled={!available()} onChange={(event) => setQuantity(Number(event.currentTarget.value))}>
+          <Show when={available() > 0} fallback={<option value="0">0</option>}>
+            <For each={Array.from({ length: available() }, (_, index) => index + 1)}>{(count) => <option value={count}>{count}</option>}</For>
+          </Show>
+        </select></label>
+        <button class="button button-primary" type="button" disabled={!available()} onClick={addToCart}><Icon name="bag" />カートに入れる</button>
+      </div>
+      <p class="cart-notice" role="status">{notice()} <Show when={notice() || (stock() > 0 && !available())}><a href="/cart">カートを見る</a></Show></p>
+    </>
+  );
 
   return (
     <>
@@ -130,17 +146,40 @@ function ProductDetail(props: { product: Product }) {
           <h1>{props.product.name}</h1>
           <p class="detail-price">{yen(props.product.price)} <small>税込</small></p>
           <p class="detail-description">{props.product.description}</p>
-          <p class="stock-status">{shop.inventory(props.product) ? "在庫あり・通常2〜4日で発送" : "在庫なし"}</p>
-          <div class="add-to-cart">
-            <label class="quantity-picker"><span id="product-quantity">数量</span><select aria-labelledby="product-quantity" value={quantity()} disabled={!available()} onChange={(event) => setQuantity(Number(event.currentTarget.value))}>
-              <Show when={available() > 0} fallback={<option value="0">0</option>}>
-                <For each={Array.from({ length: available() }, (_, index) => index + 1)}>{(count) => <option value={count}>{count}</option>}</For>
-              </Show>
-            </select></label>
-            <button class="button button-primary" type="button" disabled={!available()} onClick={addToCart}><Icon name="bag" />カートに入れる</button>
-          </div>
-          <p class="cart-notice" role="status">{notice()} <Show when={notice() || (shop.inventory(props.product) > 0 && !available())}><a href="/cart">カートを見る</a></Show></p>
-          <dl class="product-specs"><div><dt>素材</dt><dd>{props.product.material}</dd></div><div><dt>サイズ</dt><dd>{props.product.size}</dd></div></dl>
+          <Loading>
+            <Show
+              when={group() === 1}
+              fallback={
+                <>
+                  <p class="stock-status">{stock() ? "在庫あり・通常2〜4日で発送" : "在庫なし"}</p>
+                  {purchaseControls()}
+                  <dl class="product-specs"><div><dt>素材</dt><dd>{props.product.material}</dd></div><div><dt>サイズ</dt><dd>{props.product.size}</dd></div></dl>
+                </>
+              }
+            >
+              <section class="purchase-panel" aria-label="購入オプション">
+                <dl class="purchase-meta">
+                  <div>
+                    <dt>在庫</dt>
+                    <dd class={`purchase-meta-stock${stock() ? "" : " is-out"}`}>{stock() ? `在庫あり（残り${stock()}点）` : "在庫なし"}</dd>
+                  </div>
+                  <div>
+                    <dt>配送</dt>
+                    <dd>通常2〜4日で発送・{yen(freeShippingAt)}以上で送料無料</dd>
+                  </div>
+                </dl>
+                {purchaseControls()}
+              </section>
+              <section class="product-specs-section" aria-labelledby="product-specs-heading">
+                <h2 id="product-specs-heading" class="product-specs-heading">商品の仕様</h2>
+                <dl class="product-specs">
+                  <div><dt>素材</dt><dd>{props.product.material}</dd></div>
+                  <div><dt>サイズ</dt><dd>{props.product.size}</dd></div>
+                  <div><dt>送料</dt><dd>{yen(freeShippingAt)}以上で送料無料（未満は{yen(shippingFee(1))}）</dd></div>
+                </dl>
+              </section>
+            </Show>
+          </Loading>
         </div>
       </div>
     </>

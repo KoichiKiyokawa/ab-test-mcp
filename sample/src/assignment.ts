@@ -20,6 +20,10 @@ export function getHomeGroup() {
   return getGroup("home-cta");
 }
 
+export function getProductDetailGroup() {
+  return getGroup("product-detail-layout");
+}
+
 export async function getGroup(placement: string): Promise<0 | 1> {
   try {
     const assignment = await fetch("/api/assignment", {
