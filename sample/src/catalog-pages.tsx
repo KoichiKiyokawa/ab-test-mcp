@@ -1,9 +1,20 @@
 import { useLocation, useNavigate, useParams } from "@solidjs/router";
 import { createMemo, createSignal, For, Loading, Show } from "solid-js";
-import { getHomeGroup } from "./assignment";
+import { getGroup, getHomeGroup } from "./assignment";
 import { categories, categoryName, findProduct, products, type Product, yen } from "./catalog";
 import { useShop } from "./shop";
 import { Breadcrumbs, EmptyState, Icon, ProductCard, ProductPhoto } from "./ui";
+
+const priceOptions = [
+  { value: "1500", label: "1,500円以下" },
+  { value: "2000", label: "2,000円以下" },
+  { value: "3000", label: "3,000円以下" },
+] as const;
+
+const sortOptions = [
+  { value: "price-asc", label: "価格の低い順" },
+  { value: "price-desc", label: "価格の高い順" },
+] as const;
 
 export function HomePage() {
   const group = createMemo(getHomeGroup);
@@ -43,23 +54,42 @@ export function CatalogPage() {
   const location = useLocation();
   const navigate = useNavigate();
   const shop = useShop();
+  const filterGroup = createMemo(() => getGroup("catalog-filters"));
   const params = createMemo(() => new URLSearchParams(location.search));
   const query = () => params().get("q")?.trim() ?? "";
   const category = () => params().get("category") ?? "";
+  const maxPriceParam = () => params().get("max") ?? "";
+  const inStockOnly = () => params().get("stock") === "1";
+  const sortParam = () => params().get("sort") ?? "";
   const title = () => location.pathname === "/search" ? "検索結果" : categoryName(category());
   const filtered = createMemo(() => {
-    const maxPrice = Number(params().get("max"));
-    const inStock = params().get("stock") === "1";
+    const maxPrice = Number(maxPriceParam());
+    const inStock = inStockOnly();
     const words = query().normalize("NFKC").toLowerCase().split(/\s+/).filter(Boolean);
     const result = products.filter((product) => {
       const text = `${product.name} ${categoryName(product.category)} ${product.keywords}`.normalize("NFKC").toLowerCase();
       return (!category() || product.category === category()) && (!inStock || shop.inventory(product) > 0) &&
         (!maxPrice || product.price <= maxPrice) && words.every((word) => text.includes(word));
     });
-    const sort = params().get("sort");
+    const sort = sortParam();
     if (sort === "price-asc") result.sort((a, b) => a.price - b.price);
     if (sort === "price-desc") result.sort((a, b) => b.price - a.price);
     return result;
+  });
+
+  const activeFilters = createMemo(() => {
+    const items: { key: string; label: string }[] = [];
+    if (category()) items.push({ key: "category", label: `カテゴリ: ${categoryName(category())}` });
+    if (maxPriceParam()) {
+      const priceLabel = priceOptions.find((option) => option.value === maxPriceParam())?.label ?? `${yen(Number(maxPriceParam()))}以下`;
+      items.push({ key: "max", label: `価格: ${priceLabel}` });
+    }
+    if (inStockOnly()) items.push({ key: "stock", label: "在庫ありのみ" });
+    if (sortParam()) {
+      const sortLabel = sortOptions.find((option) => option.value === sortParam())?.label;
+      if (sortLabel) items.push({ key: "sort", label: `並び順: ${sortLabel}` });
+    }
+    return items;
   });
 
   function changeFilter(key: string, value: string) {
@@ -69,24 +99,103 @@ export function CatalogPage() {
     navigate(`${location.pathname}${next.size ? `?${next}` : ""}`, { scroll: false, replace: true });
   }
 
+  function clearAllFilters() {
+    const next = new URLSearchParams(location.search);
+    for (const key of ["category", "max", "stock", "sort"]) next.delete(key);
+    navigate(`${location.pathname}${next.size ? `?${next}` : ""}`, { scroll: false, replace: true });
+  }
+
   return (
     <div class="page-shell content-page">
       <Breadcrumbs current={title()} />
       <h1>{title()}</h1>
       <Show when={query()}><p class="page-subtitle">「{query()}」に一致する商品</p></Show>
-      <div class="filters">
-        <label><span id="filter-category">カテゴリ</span><select aria-labelledby="filter-category" value={category()} onChange={(event) => changeFilter("category", event.currentTarget.value)}>
-          <option value="">すべて</option>
-          <For each={categories}>{(entry) => <option value={entry.id}>{entry.name}</option>}</For>
-        </select></label>
-        <label><span id="filter-price">価格</span><select aria-labelledby="filter-price" value={params().get("max") ?? ""} onChange={(event) => changeFilter("max", event.currentTarget.value)}>
-          <option value="">指定なし</option><option value="1500">1,500円以下</option><option value="2000">2,000円以下</option><option value="3000">3,000円以下</option>
-        </select></label>
-        <label class="stock-filter"><input type="checkbox" checked={params().get("stock") === "1"} onChange={(event) => changeFilter("stock", event.currentTarget.checked ? "1" : "")} />在庫ありのみ</label>
-        <label class="sort-filter"><span id="filter-sort">並び順</span><select aria-labelledby="filter-sort" value={params().get("sort") ?? ""} onChange={(event) => changeFilter("sort", event.currentTarget.value)}>
-          <option value="">おすすめ順</option><option value="price-asc">価格の低い順</option><option value="price-desc">価格の高い順</option>
-        </select></label>
-      </div>
+      <Loading>
+        <Show
+          when={filterGroup() === 1}
+          fallback={
+            <div class="filters">
+              <label><span id="filter-category">カテゴリ</span><select aria-labelledby="filter-category" value={category()} onChange={(event) => changeFilter("category", event.currentTarget.value)}>
+                <option value="">すべて</option>
+                <For each={categories}>{(entry) => <option value={entry.id}>{entry.name}</option>}</For>
+              </select></label>
+              <label><span id="filter-price">価格</span><select aria-labelledby="filter-price" value={maxPriceParam()} onChange={(event) => changeFilter("max", event.currentTarget.value)}>
+                <option value="">指定なし</option>
+                <For each={priceOptions}>{(option) => <option value={option.value}>{option.label}</option>}</For>
+              </select></label>
+              <label class="stock-filter"><input type="checkbox" checked={inStockOnly()} onChange={(event) => changeFilter("stock", event.currentTarget.checked ? "1" : "")} />在庫ありのみ</label>
+              <label class="sort-filter"><span id="filter-sort">並び順</span><select aria-labelledby="filter-sort" value={sortParam()} onChange={(event) => changeFilter("sort", event.currentTarget.value)}>
+                <option value="">おすすめ順</option>
+                <For each={sortOptions}>{(option) => <option value={option.value}>{option.label}</option>}</For>
+              </select></label>
+            </div>
+          }
+        >
+          <section class="filter-panel" aria-label="絞り込みと並び替え">
+            <div class="filter-panel-header">
+              <div class="filter-panel-title">
+                <h2>絞り込み・並び替え</h2>
+                <span class={`filter-status-badge${activeFilters().length > 0 ? " is-active" : ""}`}>
+                  {activeFilters().length > 0 ? `適用中 ${activeFilters().length}件` : "条件なし"}
+                </span>
+              </div>
+              <Show when={activeFilters().length > 0}>
+                <button class="filter-clear-all" type="button" onClick={clearAllFilters}>条件をすべて解除</button>
+              </Show>
+            </div>
+            <div class="filter-panel-controls">
+              <div class="filter-group-narrow">
+                <label class={`filter-control${category() ? " is-active" : ""}`}>
+                  <span id="filter-category">カテゴリ</span>
+                  <select aria-labelledby="filter-category" value={category()} onChange={(event) => changeFilter("category", event.currentTarget.value)}>
+                    <option value="">すべて</option>
+                    <For each={categories}>{(entry) => <option value={entry.id}>{entry.name}</option>}</For>
+                  </select>
+                </label>
+                <label class={`filter-control${maxPriceParam() ? " is-active" : ""}`}>
+                  <span id="filter-price">価格</span>
+                  <select aria-labelledby="filter-price" value={maxPriceParam()} onChange={(event) => changeFilter("max", event.currentTarget.value)}>
+                    <option value="">指定なし</option>
+                    <For each={priceOptions}>{(option) => <option value={option.value}>{option.label}</option>}</For>
+                  </select>
+                </label>
+                <label class={`stock-filter filter-stock-pill${inStockOnly() ? " is-active" : ""}`}>
+                  <input type="checkbox" checked={inStockOnly()} onChange={(event) => changeFilter("stock", event.currentTarget.checked ? "1" : "")} />
+                  在庫ありのみ
+                </label>
+              </div>
+              <div class="filter-group-sort">
+                <label class={`filter-control sort-filter${sortParam() ? " is-active" : ""}`}>
+                  <span id="filter-sort">並び順</span>
+                  <select aria-labelledby="filter-sort" value={sortParam()} onChange={(event) => changeFilter("sort", event.currentTarget.value)}>
+                    <option value="">おすすめ順</option>
+                    <For each={sortOptions}>{(option) => <option value={option.value}>{option.label}</option>}</For>
+                  </select>
+                </label>
+              </div>
+            </div>
+            <Show when={activeFilters().length > 0}>
+              <ul class="active-filters" aria-label="適用中の条件">
+                <For each={activeFilters()}>
+                  {(item) => (
+                    <li>
+                      <button
+                        type="button"
+                        class="filter-chip"
+                        aria-label={`${item.label}を解除`}
+                        onClick={() => changeFilter(item.key, "")}
+                      >
+                        <span>{item.label}</span>
+                        <span class="filter-chip-close" aria-hidden="true">×</span>
+                      </button>
+                    </li>
+                  )}
+                </For>
+              </ul>
+            </Show>
+          </section>
+        </Show>
+      </Loading>
       <p class="results-count" aria-live="polite">{filtered().length}件の商品</p>
       <Show when={filtered().length > 0} fallback={<EmptyState title="商品が見つかりませんでした" description="別のキーワードや絞り込み条件をお試しください。" action={{ href: "/products", label: "すべての商品を見る" }} />}>
         <div class="product-grid"><For each={filtered()}>{(product) => <ProductCard product={product} />}</For></div>

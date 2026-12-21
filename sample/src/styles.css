@@ -83,10 +83,28 @@ input, select { min-width: 0; }
 .breadcrumbs a:hover { text-decoration: underline; }
 .page-subtitle { color: var(--muted); font-size: 14px; line-height: 1.7; }
 .filters { margin: 24px 0 15px; display: flex; align-items: end; gap: 14px; flex-wrap: wrap; background: #f0f0e8; padding: 14px; border-radius: 5px; }
-.filters label, .quantity-picker, .form-field { display: grid; gap: 5px; font-size: 13px; }
-.filters select, .quantity-picker select, .form-field input, .form-field select { background: #fffefa; border: 1px solid #bfc7bc; border-radius: 4px; min-height: 42px; padding: 7px 11px; }
-.filters .stock-filter, .saved-address { display: flex; align-items: center; gap: 7px; min-height: 42px; }
+.filters label, .filter-control, .quantity-picker, .form-field { display: grid; gap: 5px; font-size: 13px; }
+.filters select, .filter-control select, .quantity-picker select, .form-field input, .form-field select { background: #fffefa; border: 1px solid #bfc7bc; border-radius: 4px; min-height: 42px; padding: 7px 11px; }
+.filters .stock-filter, .filter-stock-pill, .saved-address { display: flex; align-items: center; gap: 7px; min-height: 42px; }
 .filters .sort-filter { margin-left: auto; }
+.filter-panel { margin: 24px 0 16px; background: #fffefa; border: 1px solid var(--line); border-radius: 6px; padding: 16px 18px; display: grid; gap: 14px; }
+.filter-panel-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; border-bottom: 1px solid var(--line); padding-bottom: 11px; }
+.filter-panel-title { display: flex; align-items: center; gap: 10px; }
+.filter-panel-title h2 { font-size: 14px; font-weight: 650; color: var(--ink); }
+.filter-status-badge { display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 99px; font-size: 12px; font-weight: 600; background: #f0f0e8; color: var(--muted); }
+.filter-status-badge.is-active { background: var(--green); color: #fff; }
+.filter-clear-all { font-size: 13px; font-weight: 600; color: var(--green); padding: 5px 10px; border: 1px solid var(--green); border-radius: 4px; background: #fffefa; }
+.filter-clear-all:hover { background: var(--soft); }
+.filter-panel-controls { display: flex; align-items: end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.filter-group-narrow { display: flex; align-items: end; gap: 14px; flex-wrap: wrap; }
+.filter-group-sort { display: flex; align-items: end; border-left: 1px solid var(--line); padding-left: 16px; }
+.filter-control.is-active select { border-color: var(--green); background: var(--soft); font-weight: 600; }
+.filter-stock-pill { font-size: 13px; padding: 0 12px; border: 1px solid #bfc7bc; border-radius: 4px; background: #fffefa; }
+.filter-stock-pill.is-active { border-color: var(--green); background: var(--soft); font-weight: 600; color: var(--green-dark); }
+.active-filters { list-style: none; margin: 0; padding: 11px 0 0; border-top: 1px dashed var(--line); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.filter-chip { display: inline-flex; align-items: center; gap: 7px; padding: 5px 11px; border-radius: 99px; background: var(--soft); border: 1px solid #c3d0c4; color: var(--green-dark); font-size: 12px; font-weight: 600; }
+.filter-chip:hover { background: #dfe8dd; border-color: var(--green); }
+.filter-chip-close { display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; background: var(--green); color: #fff; font-size: 11px; line-height: 1; }
 input[type="checkbox"] { accent-color: var(--green); width: 17px; height: 17px; }
 .results-count { color: var(--muted); font-size: 13px; margin-bottom: 13px; }
 .empty-state { margin-block: 22px; border: 1px dashed var(--line); padding: clamp(25px, 6vw, 72px) 16px; border-radius: 6px; text-align: center; }
@@ -185,6 +203,10 @@ input[type="checkbox"] { accent-color: var(--green); width: 17px; height: 17px; 
   .store-footer { margin-top: 45px; }
   .filters { gap: 10px; }
   .filters .sort-filter { margin-left: 0; }
+  .filter-panel { padding: 13px; gap: 12px; }
+  .filter-panel-controls { gap: 10px; }
+  .filter-group-narrow { gap: 10px; }
+  .filter-group-sort { border-left: 0; padding-left: 0; width: 100%; }
   .product-detail { gap: 14px; margin-top: 13px; }
   .cart-row { grid-template-columns: 64px minmax(0, 1fr) auto; gap: 8px; }
   .cart-line-total { font-size: 13px; }
