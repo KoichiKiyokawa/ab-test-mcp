@@ -1,12 +1,25 @@
 import { useLocation, useNavigate, useParams } from "@solidjs/router";
 import { createMemo, createSignal, For, Loading, Show } from "solid-js";
-import { getHomeGroup } from "./assignment";
-import { categories, categoryName, findProduct, products, type Product, yen } from "./catalog";
+import { getGroup, getHomeGroup } from "./assignment";
+import { categories, categoryName, findProduct, freeShippingAt, products, type Category, type Product, yen } from "./catalog";
 import { useShop } from "./shop";
 import { Breadcrumbs, EmptyState, Icon, ProductCard, ProductPhoto } from "./ui";
 
 export function HomePage() {
+  const shop = useShop();
   const group = createMemo(getHomeGroup);
+  const discoveryGroup = createMemo(() => getGroup("home-discovery-cues"));
+
+  function categorySummary(categoryId: Category) {
+    const items = products.filter((product) => product.category === categoryId);
+    const prices = items.map((product) => product.price);
+    const min = Math.min(...prices);
+    const max = Math.max(...prices);
+    const priceRange = min === max ? yen(min) : `${yen(min)}〜${yen(max)}`;
+    const inStock = items.filter((product) => shop.inventory(product) > 0).length;
+    return `${priceRange}・在庫あり ${inStock}/${items.length}点`;
+  }
+
   return (
     <>
       <section class="hero page-shell">
@@ -18,22 +31,49 @@ export function HomePage() {
           </Loading>
         </div>
       </section>
-      <section class="page-shell home-section">
+      <section class="page-shell home-section" aria-label="おすすめの商品">
         <div class="section-heading"><h2>おすすめの商品</h2><a href="/products">すべての商品 <Icon name="arrow" /></a></div>
-        <div class="product-grid">
-          <For each={products.slice(0, 4)}>{(product) => <ProductCard product={product} />}</For>
-        </div>
+        <Loading fallback={
+          <div class="product-grid">
+            <For each={products.slice(0, 4)}>{(product) => <ProductCard product={product} />}</For>
+          </div>
+        }>
+          <Show when={discoveryGroup() === 1}>
+            <p class="home-discovery-note">{yen(freeShippingAt)}以上のご注文で送料無料・在庫のある商品は通常2〜4日で発送</p>
+          </Show>
+          <div class="product-grid">
+            <For each={products.slice(0, 4)}>{(product) => <ProductCard product={product} showDiscoveryMeta={discoveryGroup() === 1} />}</For>
+          </div>
+        </Loading>
       </section>
-      <section class="page-shell home-section">
+      <section class="page-shell home-section" aria-label="カテゴリから探す">
         <div class="section-heading"><h2>カテゴリから探す</h2></div>
-        <div class="category-grid">
-          <For each={categories}>{(category) => (
-            <a class="category-card" href={`/products?category=${category.id}`}>
-              <Show when={findProduct(category.productId)}>{(product) => <ProductPhoto product={product()} decorative />}</Show>
-              <div><h3>{category.name}</h3><p>{category.description}</p></div><Icon name="arrow" />
-            </a>
-          )}</For>
-        </div>
+        <Loading fallback={
+          <div class="category-grid">
+            <For each={categories}>{(category) => (
+              <a class="category-card" href={`/products?category=${category.id}`}>
+                <Show when={findProduct(category.productId)}>{(product) => <ProductPhoto product={product()} decorative />}</Show>
+                <div><h3>{category.name}</h3><p>{category.description}</p></div><Icon name="arrow" />
+              </a>
+            )}</For>
+          </div>
+        }>
+          <div class="category-grid">
+            <For each={categories}>{(category) => (
+              <a class="category-card" href={`/products?category=${category.id}`}>
+                <Show when={findProduct(category.productId)}>{(product) => <ProductPhoto product={product()} decorative />}</Show>
+                <div>
+                  <h3>{category.name}</h3>
+                  <p>{category.description}</p>
+                  <Show when={discoveryGroup() === 1}>
+                    <p class="category-meta">{categorySummary(category.id)}</p>
+                  </Show>
+                </div>
+                <Icon name="arrow" />
+              </a>
+            )}</For>
+          </div>
+        </Loading>
       </section>
     </>
   );
