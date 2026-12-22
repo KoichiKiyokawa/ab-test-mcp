@@ -175,19 +175,19 @@ func (v *reportPage) describeNonInferiority(p Plan, r Report) {
 	switch {
 	case p.Groups == 2 && r.Comparisons[0].Significant:
 		v.Title = v.comparisonLabel() + "の非劣性を確認しました"
-		v.Explanation = fmt.Sprintf("変更版は現行版に比べて許容する悪化幅（%s）を超えて悪化していないと判定しました。", v.NonInferiorityMargin)
+		v.Explanation = fmt.Sprintf("変更版は現行版に比べて許容する悪化幅（%s）を超えて悪化していないと判定しました。現行版より優れていること（優越性）は意味しません。", v.NonInferiorityMargin)
 	case p.Groups == 2:
 		v.Title = v.comparisonLabel() + "の非劣性を確認できませんでした"
-		v.Explanation = fmt.Sprintf("変更版が現行版に比べて許容する悪化幅（%s）を超えて悪化していないとは言えませんでした。", v.NonInferiorityMargin)
+		v.Explanation = fmt.Sprintf("変更版が現行版に比べて許容する悪化幅（%s）を超えて悪化していないとは言えませんでした。必ずしも現行版より劣っているとは限りません。", v.NonInferiorityMargin)
 	case len(r.NonInferiorToControl) == p.Groups-1:
 		v.Title = "すべての変更版で非劣性を確認しました"
-		v.Explanation = fmt.Sprintf("すべての変更版について、現行版に比べて許容する悪化幅（%s）を超えて悪化していないと判定しました。", v.NonInferiorityMargin)
+		v.Explanation = fmt.Sprintf("すべての変更版について、現行版に比べて許容する悪化幅（%s）を超えて悪化していないと判定しました。現行版より優れていること（優越性）は意味しません。", v.NonInferiorityMargin)
 	case len(r.NonInferiorToControl) > 0:
 		v.Title = "一部の変更版で非劣性を確認しました"
-		v.Explanation = fmt.Sprintf("現行版との比較で許容する悪化幅（%s）を超えないと判定できた変更版と、確認できなかった変更版があります。各比較の結果を確認してください。", v.NonInferiorityMargin)
+		v.Explanation = fmt.Sprintf("現行版との比較で許容する悪化幅（%s）を超えないと判定できた変更版と、確認できなかった変更版があります。各比較の結果を確認してください。非劣性を確認しても現行版より優れていること（優越性）は意味しません。また、確認できなかった変更版も必ずしも現行版より劣っているとは限りません。", v.NonInferiorityMargin)
 	default:
 		v.Title = v.comparisonLabel() + "の非劣性を確認できませんでした"
-		v.Explanation = fmt.Sprintf("どの変更版も、現行版に比べて許容する悪化幅（%s）を超えて悪化していないとは言えませんでした。", v.NonInferiorityMargin)
+		v.Explanation = fmt.Sprintf("どの変更版も、現行版に比べて許容する悪化幅（%s）を超えて悪化していないとは言えませんでした。必ずしも現行版より劣っているとは限りません。", v.NonInferiorityMargin)
 	}
 }
 
@@ -384,7 +384,7 @@ func buildReport(st State, synthetic bool) (reportPage, error) {
 		if p.Sequential.Method == methodCanonical {
 			v.Design += "中間時点の情報量を全体の半分と見込み、独立増分を仮定しています。"
 		} else if p.IsNonInferiority() {
-			v.Design += "中間判定の基準を厳しくし、すべての比較と判定時点で片側の有意水準の合計が5%以内になるように配分しています。"
+			v.Design += "中間判定の基準を厳しくし、すべての比較と判定時点で片側の有意水準の合計が5%以内になるように配分しています。誤って非劣性と判定する確率（第1種の過誤）は片側2.5%ではなく合計5%を採用しており、各比較の両側信頼区間は片側有意水準 α に対応する (1 − 2α) 水準（2群・本分析で約91.5%相当）で表示しています。"
 		} else {
 			v.Design += "中間判定の基準を厳しくし、すべての比較と判定時点で両側の有意水準の合計が5%以内になるように配分しています。"
 		}

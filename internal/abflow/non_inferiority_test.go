@@ -234,15 +234,160 @@ func TestNonInferiorityHTMLReport(t *testing.T) {
 	wantCI := fmt.Sprintf("%.6g%%信頼区間", 100*(1-2*p.alpha(AnalysisLook2)))
 	for _, want := range []string{
 		"購入率の非劣性を確認しました",
+		"現行版より優れていること（優越性）は意味しません。",
 		"許容する悪化幅",
 		"2ポイント（非劣性検定）",
 		"非劣性を確認できる目安",
 		"片側 p 値",
 		wantCI,
 		"片側の有意水準の合計が5%以内",
+		"片側2.5%ではなく合計5%",
+		"(1 − 2α)",
+		"約91.5%相当",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("missing %q in HTML report", want)
 		}
+	}
+}
+
+func TestNonInferiorityReportDisclosures(t *testing.T) {
+	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	makeState := func(groups int, comps []Comparison, ni []GroupID) State {
+		draft := sampleDraft(now)
+		draft.MetricType = MetricBinary
+		draft.Metric = "購入率（期間中に1回以上購入した割合）"
+		draft.Groups = groups
+		draft.ComparisonMode = CompareControl
+		draft.NonInferiorityMargin = 0.05
+		p := draft.Plan()
+		p.Salt = "0123456789abcdef0123456789abcdef"
+
+		counts := make([]int, groups)
+		means := make([]float64, groups)
+		for i := range groups {
+			counts[i] = 1000
+			means[i] = 0.20
+		}
+		r := Report{
+			Stage:                AnalysisLook2,
+			Outcome:              OutcomeComplete,
+			Cutoff:               p.Cut(Look2),
+			Executed:             p.Cut(Look2),
+			Counts:               counts,
+			Means:                means,
+			Alpha:                p.alpha(AnalysisLook2),
+			Comparisons:          comps,
+			NonInferiorToControl: ni,
+		}
+		return State{
+			Version: 1,
+			Plan:    p,
+			PlanSHA: PlanHash(p),
+			Status:  StatusComplete,
+			Reports: []Report{
+				{Stage: AnalysisAA, Outcome: OutcomeAAPassed, Cutoff: p.HistoricalEnd},
+				r,
+			},
+		}
+	}
+
+	cases := []struct {
+		name      string
+		groups    int
+		comps     []Comparison
+		ni        []GroupID
+		wantTitle string
+		wantExp   []string
+		forbidExp []string
+	}{
+		{
+			name:      "2-group confirmed",
+			groups:    2,
+			comps:     []Comparison{{A: 0, B: 1, Difference: -0.005, P: 0.01, Lower: -0.03, Upper: 0.02, Significant: true}},
+			ni:        []GroupID{1},
+			wantTitle: "購入率の非劣性を確認しました",
+			wantExp:   []string{"現行版より優れていること（優越性）は意味しません。"},
+			forbidExp: []string{"必ずしも現行版より劣っているとは限りません。"},
+		},
+		{
+			name:      "2-group not confirmed",
+			groups:    2,
+			comps:     []Comparison{{A: 0, B: 1, Difference: -0.03, P: 0.20, Lower: -0.06, Upper: 0.00, Significant: false}},
+			ni:        nil,
+			wantTitle: "購入率の非劣性を確認できませんでした",
+			wantExp:   []string{"必ずしも現行版より劣っているとは限りません。"},
+			forbidExp: []string{"現行版より優れていること（優越性）は意味しません。"},
+		},
+		{
+			name:   "3-group all confirmed",
+			groups: 3,
+			comps: []Comparison{
+				{A: 0, B: 1, Difference: -0.005, P: 0.005, Lower: -0.03, Upper: 0.02, Significant: true},
+				{A: 0, B: 2, Difference: 0.002, P: 0.003, Lower: -0.02, Upper: 0.03, Significant: true},
+			},
+			ni:        []GroupID{1, 2},
+			wantTitle: "すべての変更版で非劣性を確認しました",
+			wantExp:   []string{"現行版より優れていること（優越性）は意味しません。"},
+			forbidExp: []string{"必ずしも現行版より劣っているとは限りません。"},
+		},
+		{
+			name:   "3-group partial confirmed",
+			groups: 3,
+			comps: []Comparison{
+				{A: 0, B: 1, Difference: -0.005, P: 0.005, Lower: -0.03, Upper: 0.02, Significant: true},
+				{A: 0, B: 2, Difference: -0.04, P: 0.30, Lower: -0.07, Upper: -0.01, Significant: false},
+			},
+			ni:        []GroupID{1},
+			wantTitle: "一部の変更版で非劣性を確認しました",
+			wantExp: []string{
+				"現行版より優れていること（優越性）は意味しません。",
+				"必ずしも現行版より劣っているとは限りません。",
+			},
+		},
+		{
+			name:   "3-group none confirmed",
+			groups: 3,
+			comps: []Comparison{
+				{A: 0, B: 1, Difference: -0.04, P: 0.30, Lower: -0.07, Upper: -0.01, Significant: false},
+				{A: 0, B: 2, Difference: -0.05, P: 0.50, Lower: -0.08, Upper: -0.02, Significant: false},
+			},
+			ni:        nil,
+			wantTitle: "購入率の非劣性を確認できませんでした",
+			wantExp:   []string{"必ずしも現行版より劣っているとは限りません。"},
+			forbidExp: []string{"現行版より優れていること（優越性）は意味しません。"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			page, err := buildReport(makeState(tc.groups, tc.comps, tc.ni), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if page.Title != tc.wantTitle {
+				t.Errorf("Title = %q, want %q", page.Title, tc.wantTitle)
+			}
+			for _, want := range tc.wantExp {
+				if !strings.Contains(page.Explanation, want) {
+					t.Errorf("Explanation missing %q: %s", want, page.Explanation)
+				}
+			}
+			for _, forbid := range tc.forbidExp {
+				if strings.Contains(page.Explanation, forbid) {
+					t.Errorf("Explanation unexpectedly contains %q: %s", forbid, page.Explanation)
+				}
+			}
+			for _, want := range []string{
+				"片側2.5%ではなく合計5%",
+				"(1 − 2α)",
+				"約91.5%相当",
+			} {
+				if !strings.Contains(page.Design, want) {
+					t.Errorf("Design missing %q: %s", want, page.Design)
+				}
+			}
+		})
 	}
 }

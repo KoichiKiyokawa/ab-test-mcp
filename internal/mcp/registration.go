@@ -180,11 +180,13 @@ func (r *registration) retentionForm() obj {
 
 func (r *registration) nonInferiorityMarginForm(message string) obj {
 	title := "許容する悪化幅（指標と同じ単位）"
+	unitNote := "指標と同じ単位で入力してください。"
 	if r.draft.MetricType == abflow.MetricBinary {
 		title = "許容する悪化幅（ポイント。1%低下まで許容なら1）"
+		unitNote = "割合の指標では、相対変化ではなくポイント（絶対差、例: 22%→17% なら 5）で入力してください。"
 	}
 	if message == "" {
-		message = fmt.Sprintf("指標「%s」について、変更版が現行版と比べてどの程度まで悪化しても許容するか（非劣性マージン）を入力してください。片側有意水準5%%（2回の判定を通じて合計5%%）で非劣性を検定します。", r.draft.Metric)
+		message = fmt.Sprintf("指標「%s」について、変更版が現行版と比べてどの程度まで悪化しても許容するか（非劣性マージン）を入力してください。%s\n片側有意水準5%%（2回の判定を通じて合計5%%）で非劣性を検定します。誤って非劣性と判定する確率（第1種の過誤）は片側2.5%%ではなく合計5%%となり、報告書の両側信頼区間は各比較の片側有意水準 α に対応する (1 − 2α) 水準（2群・本分析で約91.5%%相当）で表示します。", r.draft.Metric, unitNote)
 	}
 	prop := obj{"type": "number", "title": title, "minimum": 0}
 	if r.draft.MetricType == abflow.MetricBinary {
@@ -492,6 +494,7 @@ func (r *registration) planForm() obj {
 	}
 	if p.IsNonInferiority() {
 		msg += "\n検定：非劣性検定（許容する悪化幅：" + p.MetricType.FormatPlanningEffect(p.NonInferiorityMargin) + "）"
+		msg += "\n誤って非劣性と判定する確率（第1種の過誤）は片側2.5%ではなく合計5%です。報告書の両側信頼区間は各比較の片側有意水準 α に対応する (1 − 2α) 水準（2群・本分析で約91.5%相当）で表示します。"
 	}
 	if p.TargetMDE > 0 {
 		msg += "\n見つけたい差：" + p.MetricType.FormatPlanningEffect(p.TargetMDE)
