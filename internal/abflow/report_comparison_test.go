@@ -141,3 +141,201 @@ func TestReportMultipleGroupsAndPrecision(t *testing.T) {
 		t.Fatalf("rounding obscured the decision: %+v", v.Pairs[0])
 	}
 }
+
+func TestReportSalesGuardrailSummaryAndPlan(t *testing.T) {
+	const revisit = "継続率（開始時に割り付けた対象者のうち、割付後に別の訪問で再訪した割合）"
+	const repurchase = "継続率（開始時に割り付けた購入経験者のうち、割付後に再購入した割合）"
+	renderSections := func(st State) (summary, plan string) {
+		t.Helper()
+		page, err := buildReport(st, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var buf strings.Builder
+		if err := reportTemplate.Execute(&buf, page); err != nil {
+			t.Fatal(err)
+		}
+		doc := html.UnescapeString(buf.String())
+		_, rest, ok := strings.Cut(doc, `<div class="summary">`)
+		if !ok {
+			t.Fatal("summary missing")
+		}
+		summary, _, _ = strings.Cut(rest, "</div>")
+		_, rest, ok = strings.Cut(doc, `<h2>実験計画</h2>`)
+		if !ok {
+			t.Fatal("plan section missing")
+		}
+		plan, _, _ = strings.Cut(rest, "</section>")
+		return summary, plan
+	}
+
+	t.Run("2-group complete significant with CUPED", func(t *testing.T) {
+		guard := &SalesGuardrail{MaxDeclinePercent: 3}
+		p := Plan{
+			Metric: repurchase, MetricType: MetricBinary, Direction: DirectionHigher, Groups: 2,
+			Look1Days: 7, Look2Days: 14, ComparisonMode: CompareControl,
+			SalesGuardrail: guard, Sequential: newSequentialDesign(1),
+		}
+		r := Report{
+			Stage: AnalysisLook2, Outcome: OutcomeComplete, Alpha: p.Sequential.FinalAlpha,
+			Counts: []int{300, 300}, Means: []float64{.20, .29}, SalesGuardrail: guard,
+			CUPED: &CUPEDReport{AdjustedMeans: []float64{.1983, .29}, VarianceReduction: .15},
+			Comparisons: []Comparison{{
+				A: 0, B: 1, Difference: .0917, Lower: .022, Upper: .1614, P: .0097, Significant: true,
+			}},
+		}
+		summary, plan := renderSections(State{Plan: p, Status: StatusComplete, Reports: []Report{r}})
+		for _, want := range []string{
+			"<h1>売上を確認するまで採用判断を保留します</h1>",
+			"調整後の再購入率はB（変更版）のほうが有意に高いです。",
+			"対象者1人あたりの売上の減少率が現行版比で3%以内かは未確認です。",
+		} {
+			if !strings.Contains(summary, want) {
+				t.Errorf("summary missing %q:\n%s", want, summary)
+			}
+		}
+		for _, avoid := range []string{`class="guard"`, "採用判断は保留です。", "が改善", "が優位"} {
+			if strings.Contains(summary, avoid) {
+				t.Errorf("summary unexpectedly contains %q:\n%s", avoid, summary)
+			}
+		}
+		for _, want := range []string{
+			"<dt>売上ガードレール</dt><dd>対象者1人あたりの売上の減少率が現行版比で3%以内か、採用前に別途確認</dd>",
+			"中間判定を行います。本分析の予定日時は",
+		} {
+			if !strings.Contains(plan, want) {
+				t.Errorf("plan missing %q:\n%s", want, plan)
+			}
+		}
+		if strings.Contains(plan, "行います。 本分析") {
+			t.Errorf("unexpected space after period in plan:\n%s", plan)
+		}
+	})
+
+	t.Run("2-group complete not significant", func(t *testing.T) {
+		guard := &SalesGuardrail{MaxDeclinePercent: 2}
+		p := Plan{
+			Metric: revisit, MetricType: MetricBinary, Direction: DirectionHigher, Groups: 2,
+			Look1Days: 7, Look2Days: 14, ComparisonMode: CompareControl,
+			SalesGuardrail: guard, Sequential: newSequentialDesign(1),
+		}
+		r := Report{
+			Stage: AnalysisLook2, Outcome: OutcomeComplete, Alpha: p.Sequential.FinalAlpha,
+			Counts: []int{200, 200}, Means: []float64{.30, .31}, SalesGuardrail: guard,
+			Comparisons: []Comparison{{A: 0, B: 1, Difference: .01, Lower: -.08, Upper: .10, P: .83}},
+		}
+		summary, plan := renderSections(State{Plan: p, Status: StatusComplete, Reports: []Report{r}})
+		for _, want := range []string{
+			"<h1>売上を確認するまで採用判断を保留します</h1>",
+			"再訪率に有意差を確認できませんでした。",
+			"対象者1人あたりの売上の減少率が現行版比で2%以内かは未確認です。",
+		} {
+			if !strings.Contains(summary, want) {
+				t.Errorf("summary missing %q:\n%s", want, summary)
+			}
+		}
+		if !strings.Contains(plan, "<dt>売上ガードレール</dt><dd>対象者1人あたりの売上の減少率が現行版比で2%以内か、採用前に別途確認</dd>") {
+			t.Errorf("plan missing guardrail row:\n%s", plan)
+		}
+	})
+
+	t.Run("2-group complete guardrail recorded only in report", func(t *testing.T) {
+		p := Plan{
+			Metric: repurchase, MetricType: MetricBinary, Direction: DirectionHigher, Groups: 2,
+			Look1Days: 7, Look2Days: 14, ComparisonMode: CompareControl,
+			Sequential: newSequentialDesign(1),
+		}
+		r := Report{
+			Stage: AnalysisLook1, Outcome: OutcomeComplete, Alpha: p.Sequential.InterimAlpha,
+			Counts: []int{200, 200}, Means: []float64{.30, .10},
+			SalesGuardrail: &SalesGuardrail{MaxDeclinePercent: 2.5},
+			Comparisons:    []Comparison{{A: 0, B: 1, Difference: -.2, Lower: -.309, Upper: -.091, P: .000003, Significant: true}},
+		}
+		summary, plan := renderSections(State{Plan: p, Status: StatusComplete, Reports: []Report{r}})
+		if !strings.Contains(summary, "再購入率はA（現行版）のほうが有意に高いです。対象者1人あたりの売上の減少率が現行版比で2.5%以内かは未確認です。") {
+			t.Errorf("unexpected summary:\n%s", summary)
+		}
+		if !strings.Contains(plan, "<dt>売上ガードレール</dt><dd>対象者1人あたりの売上の減少率が現行版比で2.5%以内か、採用前に別途確認</dd>") {
+			t.Errorf("plan missing guardrail row:\n%s", plan)
+		}
+	})
+
+	t.Run("3-group complete with guardrail", func(t *testing.T) {
+		guard := &SalesGuardrail{MaxDeclinePercent: 2}
+		p := Plan{
+			Metric: revisit, MetricType: MetricBinary, Direction: DirectionHigher, Groups: 3,
+			Look1Days: 7, Look2Days: 14, ComparisonMode: CompareControl,
+			SalesGuardrail: guard, Sequential: newSequentialDesign(2),
+		}
+		r := Report{
+			Stage: AnalysisLook2, Outcome: OutcomeComplete, Alpha: p.Sequential.FinalAlpha,
+			Counts: []int{200, 200, 200}, Means: []float64{.20, .25, .30}, SalesGuardrail: guard,
+			Comparisons: []Comparison{
+				{A: 0, B: 1, Difference: .05, Lower: -.02, Upper: .12, P: .15},
+				{A: 0, B: 2, Difference: .10, Lower: .03, Upper: .17, P: .002, Significant: true},
+			},
+		}
+		summary, plan := renderSections(State{Plan: p, Status: StatusComplete, Reports: []Report{r}})
+		for _, want := range []string{
+			"<h1>売上を確認するまで採用判断を保留します</h1>",
+			"対象者1人あたりの売上の減少率が現行版比で2%以内かは未確認です。",
+		} {
+			if !strings.Contains(summary, want) {
+				t.Errorf("summary missing %q:\n%s", want, summary)
+			}
+		}
+		if strings.Contains(summary, "再訪率") {
+			t.Errorf("3-group summary should not pick only the first comparison finding:\n%s", summary)
+		}
+		if !strings.Contains(plan, "<dt>売上ガードレール</dt><dd>対象者1人あたりの売上の減少率が現行版比で2%以内か、採用前に別途確認</dd>") {
+			t.Errorf("plan missing guardrail row:\n%s", plan)
+		}
+	})
+
+	t.Run("without guardrail omits guardrail row", func(t *testing.T) {
+		p := Plan{
+			Metric: "購入率", MetricType: MetricBinary, Direction: DirectionHigher, Groups: 2,
+			Look1Days: 7, Look2Days: 14, ComparisonMode: CompareControl,
+			Sequential: newSequentialDesign(1),
+		}
+		r := Report{
+			Stage: AnalysisLook2, Outcome: OutcomeComplete, Alpha: p.Sequential.FinalAlpha,
+			Counts: []int{200, 200}, Means: []float64{.20, .21},
+			Comparisons: []Comparison{{A: 0, B: 1, Difference: .01, Lower: -.06, Upper: .08, P: .8}},
+		}
+		summary, plan := renderSections(State{Plan: p, Status: StatusComplete, Reports: []Report{r}})
+		if strings.Contains(summary, "売上") || strings.Contains(plan, "売上ガードレール") {
+			t.Errorf("unexpected guardrail text:\nsummary=%s\nplan=%s", summary, plan)
+		}
+	})
+
+	t.Run("incomplete statuses avoid duplicate guardrail notice when plan is visible", func(t *testing.T) {
+		guard := &SalesGuardrail{MaxDeclinePercent: 2}
+		p := Plan{
+			Metric: revisit, MetricType: MetricBinary, Direction: DirectionHigher, Groups: 2,
+			Look1Days: 7, Look2Days: 14, ComparisonMode: CompareControl,
+			SalesGuardrail: guard, Sequential: newSequentialDesign(1),
+		}
+		for _, status := range []ExperimentStatus{StatusRegistered, StatusAAPassed, StatusStopped} {
+			summary, plan := renderSections(State{Plan: p, Status: status})
+			if strings.Contains(summary, `class="guard"`) {
+				t.Errorf("%s: unexpected duplicate guard notice in summary:\n%s", status, summary)
+			}
+			if !strings.Contains(plan, "<dt>売上ガードレール</dt><dd>対象者1人あたりの売上の減少率が現行版比で2%以内か、採用前に別途確認</dd>") {
+				t.Errorf("%s: plan missing guardrail row:\n%s", status, plan)
+			}
+		}
+		interim := Report{
+			Stage: AnalysisLook1, Outcome: OutcomeContinue, Alpha: p.Sequential.InterimAlpha,
+			Counts: []int{100, 100}, Means: []float64{.20, .22},
+			Comparisons: []Comparison{{A: 0, B: 1, Difference: .02, Lower: -.08, Upper: .12, P: .7}},
+		}
+		summary, plan := renderSections(State{Plan: p, Status: StatusLook1Done, Reports: []Report{interim}})
+		if !strings.Contains(summary, `<p class="guard">対象者1人あたりの売上の減少率が現行版比で2%以内か、採用前に別途確認してください。</p>`) {
+			t.Errorf("look1 summary missing guardrail reminder:\n%s", summary)
+		}
+		if !strings.Contains(plan, "<dt>売上ガードレール</dt><dd>対象者1人あたりの売上の減少率が現行版比で2%以内か、採用前に別途確認</dd>") {
+			t.Errorf("look1 plan missing guardrail row:\n%s", plan)
+		}
+	})
+}
