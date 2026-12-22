@@ -184,7 +184,7 @@ footer{border-top:1px solid var(--line);margin-top:24px;padding-top:12px}
         <th scope="row">{{.Label}}</th>
         <td data-label="対象者">{{.N}}</td>
         {{if $.Binary}}<td data-label="該当者">{{.Events}}</td>{{end}}
-        <td data-label="{{$unit}}">{{.Observed}}</td>
+        <td data-label="{{if $.Adjusted}}調整前の{{end}}{{$unit}}">{{.Observed}}</td>
         {{if $.Adjusted}}<td data-label="調整後の{{$unit}}">{{.Adjusted}}</td>{{end}}
       </tr>
     {{end}}
